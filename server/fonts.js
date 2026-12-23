@@ -1,8 +1,8 @@
 // The fonts used in stamped PDFs. Each has the same small interface:
-//   width(text)  its width at size 1
-//   space        the width of a gap between words at size 1
-//   joins        whether words in it can be drawn as one string with spaces
-//   draw(page, text, { size, at, color })   at(x) places a point along the line
+//   width(text, rtl)  its width at size 1
+//   space            the width of a gap between words at size 1
+//   joins            whether it has a normal space, so words can be drawn as one string
+//   draw(page, text, { size, at, color, rtl })   at(x) places a point along the line
 //
 // Helvetica is built into PDF viewers but only covers Western European
 // letters. Other text uses the files in ./fonts, shaped by HarfBuzz (the
@@ -10,6 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const fontkit = require('@pdf-lib/fontkit');
+const bidi = require('bidi-js')();
 const { pushGraphicsState, popGraphicsState, beginText, endText, setFontAndSize, setFillingRgbColor, setTextMatrix, showText, PDFHexString } = require('pdf-lib');
 
 const PDFJS_FONTS = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts');
@@ -22,8 +23,7 @@ const SHARED = ['NotoSans-Regular', ...SCRIPTS.map(s => `NotoSans${s}-Regular`),
   .map(f => path.join(OWN_FONTS, `${f}.ttf`));
 const fallbackFiles = bold => [path.join(PDFJS_FONTS, `LiberationSans-${bold ? 'Bold' : 'Regular'}.ttf`), ...SHARED];
 
-// (Numbers read left to right even in Arabic.)
-const RTL = /(?!\p{N})[\p{sc=Arabic}\p{sc=Hebrew}]/u;
+const RTL = /[\p{sc=Arabic}\p{sc=Hebrew}]/u;
 const JOINERS = /[\u200c\u200d]/g; // affect how neighbouring letters join; nothing to see themselves
 const MAX_GAP = 0.3; // the emoji font's space is as wide as an emoji
 const DEFAULT_GAP = 0.28;
@@ -42,12 +42,14 @@ const covers = (chars, text) => [...text.replace(JOINERS, '')].every(ch => ch ==
 function standardFont(pdfFont) {
   const chars = new Set(pdfFont.getCharacterSet());
   const plain = text => text.replace(JOINERS, '');
+  // Punctuation inside right-to-left text: brackets turn round.
+  const flipped = text => [...plain(text)].reverse().map(ch => bidi.getMirroredCharacter(ch) || ch).join('');
   return {
     covers: text => covers(chars, text),
     width: text => pdfFont.widthOfTextAtSize(plain(text), 1),
     space: pdfFont.widthOfTextAtSize(' ', 1),
     joins: true,
-    draw: (page, text, { size, at, color }) => page.drawText(plain(text), { ...at(0), size, color, font: pdfFont })
+    draw: (page, text, { size, at, color, rtl }) => page.drawText(rtl ? flipped(text) : plain(text), { ...at(0), size, color, font: pdfFont })
   };
 }
 
@@ -64,12 +66,13 @@ async function shapedFont(pdfDoc, file) {
   const em = kit.unitsPerEm;
 
   const cache = new Map();
-  function shape(text) {
-    if (cache.has(text)) return cache.get(text);
+  function shape(text, rtl = RTL.test(text)) {
+    const key = (rtl ? '<' : '>') + text;
+    if (cache.has(key)) return cache.get(key);
     const buffer = new hb.Buffer();
     buffer.addText(text);
     buffer.guessSegmentProperties();
-    buffer.setDirection(RTL.test(text) ? hb.Direction.RTL : hb.Direction.LTR);
+    buffer.setDirection(rtl ? hb.Direction.RTL : hb.Direction.LTR);
     hb.shape(source.shaper.font, buffer);
     const infos = buffer.getGlyphInfos();
     const positions = buffer.getGlyphPositions();
@@ -97,7 +100,7 @@ async function shapedFont(pdfDoc, file) {
       return glyph;
     });
     const result = { glyphs, width: width / em };
-    cache.set(text, result);
+    cache.set(key, result);
     return result;
   }
   const keys = new Map(); // the font's name on each page
@@ -107,12 +110,12 @@ async function shapedFont(pdfDoc, file) {
 
   return {
     covers: text => covers(source.chars, text),
-    width: text => shape(text).width,
+    width: (text, rtl) => shape(text, rtl).width,
     space: source.chars.has(32) ? Math.min(shape(' ').width, MAX_GAP) : DEFAULT_GAP,
     joins: source.chars.has(32) && shape(' ').width < MAX_GAP,
-    draw(page, text, { size, at, color }) {
+    draw(page, text, { size, at, color, rtl }) {
       if (!keys.has(page)) keys.set(page, page.node.newFontDictionary(pdfFont.name, pdfFont.ref));
-      const { glyphs } = shape(text);
+      const { glyphs } = shape(text, rtl);
       next = glyphs.map(g => g.kit);
       const codes = pdfFont.encodeText(text).asString().match(/.{4}/g) || [];
       const operators = [pushGraphicsState(), beginText(), setFillingRgbColor(color.red, color.green, color.blue),
@@ -145,4 +148,4 @@ async function shapedFont(pdfDoc, file) {
   };
 }
 
-module.exports = { fallbackFiles, fontFile, covers, standardFont, shapedFont, RTL };
+module.exports = { fallbackFiles, fontFile, covers, standardFont, shapedFont };

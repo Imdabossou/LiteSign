@@ -1,6 +1,7 @@
 // Text layout for stamped PDFs: choosing fonts, breaking lines, fitting boxes
 // and right-to-left order.
-const { fallbackFiles, fontFile, covers, standardFont, shapedFont, RTL } = require('./fonts');
+const bidi = require('bidi-js')(); // the Unicode rules for mixing text directions
+const { fallbackFiles, fontFile, covers, standardFont, shapedFont } = require('./fonts');
 
 const LINE_HEIGHT = 1.15;
 
@@ -8,24 +9,14 @@ const LINE_HEIGHT = 1.15;
 const BREAK_ANYWHERE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\u3000-\u303f\uff00-\uffef]/u;
 // Closing punctuation that shouldn't start a line.
 const STAYS_WITH_PREVIOUS = /[、。，．）］｝」』】〉》！？：；ー々]/u;
-const LTR = /[\p{L}\p{N}]/u;
 
 // Written without spaces between words, so finding a place to break takes a dictionary.
 const UNSPACED = /[\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
 const wordFinder = new Intl.Segmenter('th', { granularity: 'word' });
 
-// Cut a stretch of text without spaces where it changes direction (the 12
-// in "שקד12" reads left to right) and between words in scripts like Thai.
+// Cut a stretch of text without spaces between words, in scripts like Thai.
 function pieces(chunk) {
-  const out = [];
-  let direction = null;
-  for (const ch of chunk) {
-    const own = RTL.test(ch) ? 'rtl' : LTR.test(ch) ? 'ltr' : null; // null: punctuation, goes with its neighbour
-    if (!out.length || (own && direction && own !== direction)) out.push(ch);
-    else out[out.length - 1] += ch;
-    if (own) direction = own;
-  }
-  return out.flatMap(p => (UNSPACED.test(p) ? [...wordFinder.segment(p)].map(s => s.segment) : [p]));
+  return UNSPACED.test(chunk) ? [...wordFinder.segment(chunk)].map(s => s.segment) : [chunk];
 }
 
 function tidy(value) {
@@ -158,68 +149,57 @@ function fit(words, boxWidth, boxHeight) {
   }
 }
 
-const isRtl = word => word.runs.some(r => RTL.test(r.text));
-const isLtr = word => !isRtl(word) && word.runs.some(r => LTR.test(r.text));
-
-// Reverse each stretch of consecutive items for which test() is true.
-function reverseStretches(items, test) {
-  const out = [];
-  let stretch = [];
-  for (const item of items) {
-    if (test(item)) { stretch.unshift(item); continue; }
-    out.push(...stretch, item);
-    stretch = [];
+// Reorder pieces of a line from the order they are read in to the order they
+// appear in, left to right (rule L2 of the Unicode Bidirectional Algorithm).
+function visualOrder(segments) {
+  let order = segments;
+  for (let level = Math.max(...segments.map(s => s.level)); level > 0; level--) {
+    const out = [];
+    let stretch = [];
+    for (const s of order) {
+      if (s.level >= level) { stretch.unshift(s); continue; }
+      out.push(...stretch, s);
+      stretch = [];
+    }
+    order = [...out, ...stretch];
   }
-  return [...out, ...stretch];
-}
-
-// Left-to-right order for drawing. (HarfBuzz orders the letters within a word.)
-function visualOrder(line, baseRtl) {
-  if (!line.some(isRtl)) return line;
-  // A number or punctuation between two right-to-left words belongs with them.
-  const inRtl = word => {
-    if (isRtl(word)) return true;
-    if (word.runs.some(r => /\p{L}/u.test(r.text))) return false;
-    const i = line.indexOf(word);
-    const nearest = words => words.find(w => w.runs.some(r => /\p{L}/u.test(r.text)));
-    const before = nearest(line.slice(0, i).reverse());
-    const after = nearest(line.slice(i + 1));
-    return !!before && !!after && isRtl(before) && isRtl(after);
-  };
-  const order = baseRtl ? reverseStretches([...line].reverse(), isLtr) : reverseStretches(line, inRtl);
-  // `space` means "after the previous word", so work it out for the new neighbours.
-  return order.map((word, i) => {
-    if (i === 0) return word;
-    const [a, b] = [line.indexOf(order[i - 1]), line.indexOf(word)];
-    return { ...word, space: Math.abs(a - b) === 1 ? line[Math.max(a, b)].space : true };
-  });
+  return order;
 }
 
 // Draw one line. at(x) gives the position options for a point along it.
 function drawLine(page, line, size, baseRtl, at, color) {
-  const segments = []; // neighbouring words in one font become one string
-  for (const [i, word] of visualOrder(line, baseRtl).entries()) {
-    const rtl = isRtl(word);
-    word.runs.forEach((run, j) => {
-      const gap = i > 0 && j === 0 && word.space;
-      const last = segments[segments.length - 1];
-      if (last && last.font === run.font && !rtl && !last.rtl && (!gap || run.font.joins)) last.text += (gap ? ' ' : '') + run.text;
-      else segments.push({ text: run.text, font: run.font, rtl, gap });
-    });
+  // The line as one string, and the font of each character. A space goes with
+  // the word before it if its font can draw one; otherwise it's just a gap.
+  let text = '';
+  const fonts = [];
+  const push = (t, font) => { text += t; for (let i = 0; i < t.length; i++) fonts.push(font); };
+  line.forEach((word, i) => {
+    if (i > 0 && word.space) push(' ', fonts[fonts.length - 1]?.joins ? fonts[fonts.length - 1] : null);
+    for (const run of word.runs) push(run.text, run.font);
+  });
+  if (!text) return;
+
+  const { levels } = bidi.getEmbeddingLevels(text, baseRtl ? 'rtl' : 'ltr');
+  const segments = [];
+  for (let i = 0; i < text.length; i++) {
+    const last = segments[segments.length - 1];
+    if (last && last.font === fonts[i] && last.level === levels[i]) last.text += text[i];
+    else segments.push({ text: text[i], font: fonts[i], level: levels[i] });
   }
   let x = 0;
-  for (const s of segments) {
-    if (s.gap) x += s.font.space * size;
+  for (const { text: t, font, level } of visualOrder(segments)) {
+    if (!font) { x += line[0].runs[0].font.space * size; continue; }
     const start = x;
-    s.font.draw(page, s.text, { size, color, at: along => at(start + along) });
-    x += runWidth(s, size);
+    const rtl = level % 2 === 1;
+    font.draw(page, t, { size, color, rtl, at: along => at(start + along) });
+    x += font.width(t, rtl) * size;
   }
 }
 
 // A paragraph runs right to left if its first letter does.
 function startsRtl(words) {
-  const first = words.find(w => isRtl(w) || isLtr(w));
-  return !!first && isRtl(first);
+  const text = words.flatMap(w => w.runs.map(r => r.text)).join(' ');
+  return bidi.getEmbeddingLevels(text).paragraphs[0]?.level === 1;
 }
 
 // Whether anything would be visible: a value of only invisible characters isn't an answer.

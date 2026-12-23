@@ -1,6 +1,6 @@
 {
   "name": "litesign",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Lightweight self-hosted document signing",
   "main": "server/server.js",
   "scripts": {
@@ -10,6 +10,7 @@
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
     "better-sqlite3": "^13.0.3",
+    "bidi-js": "^1.1.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.1",
     "express-session": "^1.19.0",

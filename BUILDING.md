@@ -32,4 +32,4 @@ CI runs `npm ci`, `npm test` and the Docker build.
 | `public/js/pdfview.js` | PDF rendering with pdf.js |
 | `public/js/theme.js` | Light, dark and system theme |
 
-**Stack:** Node.js and Express 5, `better-sqlite3`, `pdf-lib`, `@pdf-lib/fontkit` and `harfbuzzjs` (stamping PDFs and shaping text), `pdfjs-dist` (rendering in the browser, served by the app; its bundled Liberation Sans is also used for stamping), `nodemailer`, `multer`, `helmet` and `express-rate-limit`.
+**Stack:** Node.js and Express 5, `better-sqlite3`, `pdf-lib`, `@pdf-lib/fontkit`, `harfbuzzjs` and `bidi-js` (stamping PDFs, shaping and ordering text), `pdfjs-dist` (rendering in the browser, served by the app; its bundled Liberation Sans is also used for stamping), `nodemailer`, `multer`, `helmet` and `express-rate-limit`.

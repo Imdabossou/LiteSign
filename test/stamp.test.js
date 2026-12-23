@@ -104,10 +104,10 @@ test('text in many languages is stamped, with nothing lost', async () => {
 test('numbers and word order survive in right-to-left text', async () => {
   const src = await PDFDocument.create();
   src.addPage([600, 800]);
-  const values = ['שקד12', 'רחוב ٠١٢٣', 'Address: הרצל 34 חיפה'];
+  const values = ['שקד12', 'רחוב ٠١٢٣', 'Address: הרצל 34 חיפה', 'חיפה, Israel (שלום).', 'Dan: חיפה, Israel'];
   const bytes = await buildSignedPdf({
     srcBytes: await src.save(), completedAt: '2026-01-01T00:00:00.000Z', signers: [], doc: { id: 'x', title: 't' },
-    fields: values.map((value, i) => ({ type: 'text', page: 0, x: 0.1, y: 0.1 + i * 0.2, width: 0.8, height: 0.05, value }))
+    fields: values.map((value, i) => ({ type: 'text', page: 0, x: 0.1, y: 0.1 + i * 0.15, width: 0.8, height: 0.05, value }))
   });
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
@@ -130,6 +130,8 @@ test('numbers and word order survive in right-to-left text', async () => {
   assert.equal(painted[0], `12${flip('שקד')}`);
   assert.equal(painted[1], `٠١٢٣${flip('רחוב')}`);
   assert.equal(painted[2], `Address:${flip('חיפה')}34${flip('הרצל')}`);
+  assert.equal(painted[3], `.(${flip('שלום')})Israel,${flip('חיפה')}`);
+  assert.equal(painted[4], `Dan:${flip('חיפה')},Israel`);
   await pdf.loadingTask.destroy();
 });
 

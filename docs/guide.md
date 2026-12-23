@@ -13,7 +13,7 @@ All configuration is through environment variables (or `.env` with Compose).
 | `SMTP_SECURE`    | `false`      | Set `true` to force implicit TLS (automatic on port 465). |
 | `SMTP_USER`      | *(unset)*    | SMTP username, if your provider needs one. |
 | `SMTP_PASS`      | *(unset)*    | SMTP password, app password or API key. |
-| `SMTP_FROM`      | `SMTP_USER`  | From address on outgoing emails. |
+| `SMTP_FROM`      | `SMTP_USER`  | From address on outgoing emails, e.g. `you@example.com` or `Your Name <you@example.com>`. Set it if your SMTP username isn't an email address. |
 | `NOTIFY_EMAIL`   | *(unset)*    | Also email the finished PDF to this address (usually your own) when everyone has signed. |
 | `APP_NAME`       | `LiteSign`   | Name shown in emails ("Sent via …"). |
 | `TRUST_PROXY`    | `1`          | Reverse-proxy hops in front of the app. Needed for correct signer IPs and secure cookies. Set `0` if nothing is in front of it. |
@@ -56,6 +56,8 @@ docker run -d \
 - When everyone has signed, LiteSign stamps every value into the PDF and appends a **signature certificate**: each signer's name, email, when they first opened the document, when they signed, and from what IP, plus the SHA-256 of the original file. Every signer is emailed the completed PDF, and its SHA-256 is kept in the audit trail so you can later prove the file hasn't changed.
 
 ![Signed signature page and the appended signature certificate](screenshots/certificate.png)
+
+Names and text can be in almost any language, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai and Hindi. The few characters LiteSign has no letters for are stamped as "?".
 
 ## Putting it on the internet
 

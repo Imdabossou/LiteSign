@@ -136,7 +136,10 @@ function setValue(f, value) {
   renderChecklist();
   // Move on to the next empty field automatically.
   const next = remaining()[0];
-  if (next) scrollToField(next);
+  if (next) {
+    scrollToField(next);
+    $(`box-${next.id}`)?.focus({ preventScroll: true });
+  }
   else $('consent').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -146,23 +149,38 @@ function openField(f) {
   else openTextModal(f);
 }
 
+// While a dialog is open, the page behind it can't be tabbed into. Closing it
+// returns the keyboard focus to where it was.
+let focusBefore = null;
+function openModal(id) {
+  focusBefore = document.activeElement;
+  $(id).hidden = false;
+  document.querySelector('main').inert = true;
+}
+function closeModals() {
+  if ($('sigModal').hidden && $('textModal').hidden) return;
+  $('sigModal').hidden = $('textModal').hidden = true;
+  document.querySelector('main').inert = false;
+  if (focusBefore) focusBefore.focus({ preventScroll: true });
+}
+
 // ---------- Text / date ----------
 function openTextModal(f) {
   const input = $('textInput');
   $('textModalTitle').textContent = labelOf(f);
   input.type = f.type === 'date' ? 'date' : 'text';
   input.value = values[f.id] || (f.type === 'date' ? new Date().toLocaleDateString('en-CA') : '');
-  $('textModal').hidden = false;
+  openModal('textModal');
   input.focus();
 }
 $('textForm').addEventListener('submit', e => {
   e.preventDefault();
   const v = $('textInput').value.trim();
   if (!v) return;
-  $('textModal').hidden = true;
+  closeModals();
   setValue(current, v);
 });
-$('textCancel').addEventListener('click', () => { $('textModal').hidden = true; });
+$('textCancel').addEventListener('click', () => { closeModals(); });
 
 // ---------- Signature pad ----------
 const sigCanvas = $('sigCanvas');
@@ -229,7 +247,7 @@ function openSigModal(f) {
   const prev = previous[f.type] || {};
   $('typedSig').value = prev.typed || (f.type === 'initials' ? initialsOf(data.signer.name) : data.signer.name);
   updateTypedPreview();
-  $('sigModal').hidden = false;
+  openModal('sigModal');
   showTab(prev.tab || 'draw');
 }
 
@@ -319,7 +337,7 @@ $('sigClear').addEventListener('click', () => {
   if ($('drawPane').hidden) { $('typedSig').value = ''; updateTypedPreview(); $('typedSig').focus(); }
   else sizeCanvas();
 });
-$('sigCancel').addEventListener('click', () => { $('sigModal').hidden = true; });
+$('sigCancel').addEventListener('click', () => { closeModals(); });
 $('sigConfirm').addEventListener('click', () => {
   let url;
   const prev = previous[current.type] || {};
@@ -345,15 +363,15 @@ $('sigConfirm').addEventListener('click', () => {
     if (url) previous[current.type] = { ...prev, tab: 'draw', drawn };
   }
   if (!url) return;
-  $('sigModal').hidden = true;
+  closeModals();
   setValue(current, url);
 });
 
 // Close modals with Escape or by tapping the backdrop.
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { $('sigModal').hidden = true; $('textModal').hidden = true; }
+  if (e.key === 'Escape') { closeModals(); }
 });
-document.querySelectorAll('.modal-overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) o.hidden = true; }));
+document.querySelectorAll('.modal-overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) closeModals(); }));
 
 // ---------- Sidebar ----------
 $('fieldChecklist').addEventListener('click', e => {
@@ -388,6 +406,15 @@ $('completeBtn').addEventListener('click', async () => {
       : 'Thank you, you\'re done. Once everyone has signed, you can download the finished copy from this same link.');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (ex) {
+    // If the reply to an earlier try got lost, the server may already have
+    // the signature. Or the sender cancelled. Either way, show what's true now.
+    const now = await api('GET', base, undefined, { redirectOn401: false }).catch(() => null);
+    if (now && (now.signer.status === 'signed' || now.document.status !== 'pending')) {
+      submitted = true;
+      $('panel').hidden = true;
+      load();
+      return;
+    }
     toast(ex.message, 'error');
     btn.disabled = false;
     btn.textContent = 'Finish signing';

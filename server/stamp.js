@@ -1,76 +1,6 @@
-const fs = require('fs');
-const path = require('path');
 const { PDFDocument, rgb, degrees, StandardFonts } = require('pdf-lib');
 const fontkit = require('@pdf-lib/fontkit');
-
-// Liberation Sans ships with PDF.js, has the same metrics as Helvetica, and
-// covers extended Latin, Greek and Cyrillic.
-const FONT_DIR = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts');
-
-// pdf-lib's standard fonts only cover WinAnsi (roughly Latin-1) and throw on
-// anything else. Returns text => { text, font }: Helvetica when it can show
-// the text, otherwise an embedded Unicode font. Characters neither has (CJK,
-// emoji...) lose their accents where that helps, or become "?".
-async function fontPicker(pdfDoc, standard, fallbackFile) {
-  const helvetica = await pdfDoc.embedFont(standard);
-  const basic = new Set(helvetica.getCharacterSet());
-  let fallback = null;
-  let wide = null;
-  const covers = (set, text) => [...text].every(ch => set.has(ch.codePointAt(0)));
-
-  return async value => {
-    // Composed form, and no control or invisible formatting characters.
-    const text = String(value == null ? '' : value).normalize('NFC').replace(/[\s\p{Cc}]+/gu, ' ').replace(/\p{Cf}/gu, '');
-    if (covers(basic, text)) return { text, font: helvetica };
-    if (!fallback) {
-      fallback = await pdfDoc.embedFont(fs.readFileSync(path.join(FONT_DIR, fallbackFile)), { subset: true });
-      wide = new Set(fallback.getCharacterSet());
-    }
-    let out = '';
-    for (const ch of text) {
-      if (covers(wide, ch)) { out += ch; continue; }
-      const base = ch.normalize('NFKD').replace(/\p{M}/gu, '');
-      out += base && covers(wide, base) ? base : '?';
-    }
-    return covers(basic, out) ? { text: out, font: helvetica } : { text: out, font: fallback };
-  };
-}
-
-const LINE_HEIGHT = 1.15;
-
-// Split text into lines that fit maxWidth at the given size.
-function wrap(text, font, size, maxWidth) {
-  const lines = [];
-  let line = '';
-  for (const word of text.split(' ')) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (font.widthOfTextAtSize(candidate, size) <= maxWidth) { line = candidate; continue; }
-    if (line) lines.push(line);
-    // A single word wider than the line: hard-break it.
-    line = word;
-    while (font.widthOfTextAtSize(line, size) > maxWidth && line.length > 1) {
-      let cut = line.length - 1;
-      while (cut > 1 && font.widthOfTextAtSize(line.slice(0, cut), size) > maxWidth) cut--;
-      lines.push(line.slice(0, cut));
-      line = line.slice(cut);
-    }
-  }
-  if (line) lines.push(line);
-  return lines.length ? lines : [''];
-}
-
-// The largest size (and line breaks) at which text fits inside a box. Words
-// are only split once the text is already tiny.
-function fitText(text, font, boxWidth, boxHeight) {
-  const words = text.split(' ');
-  for (let size = Math.min(12, boxHeight * 0.7); ; size -= size > 5 ? 0.5 : 0.25) {
-    const smallest = size <= 1.5;
-    const splits = words.some(w => font.widthOfTextAtSize(w, size) > boxWidth);
-    if (splits && size > 5) continue;
-    const lines = wrap(text, font, size, boxWidth);
-    if (smallest || lines.length === 1 || lines.length * size * LINE_HEIGHT <= boxHeight) return { size, lines };
-  }
-}
+const { createTypesetter, wrap, fit, drawLine, startsRtl, LINE_HEIGHT } = require('./text');
 
 // Field positions are fractions of the page as people see it: cropped to the
 // CropBox and turned by the page's rotation. PDF drawing uses the unrotated
@@ -108,8 +38,9 @@ function fmtTime(iso) {
 async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
   const pdfDoc = await PDFDocument.load(srcBytes);
   pdfDoc.registerFontkit(fontkit);
-  const regular = await fontPicker(pdfDoc, StandardFonts.Helvetica, 'LiberationSans-Regular.ttf');
-  const bold = await fontPicker(pdfDoc, StandardFonts.HelveticaBold, 'LiberationSans-Bold.ttf');
+  const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const typeset = createTypesetter(pdfDoc);
   const pages = pdfDoc.getPages();
   const images = new Map(); // the same signature is often used in several fields
 
@@ -136,12 +67,12 @@ async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
         height: drawH
       });
     } else {
-      const { text, font } = await regular(f.value);
-      const { size, lines } = fitText(text, font, Math.max(1, boxWidth - 4), boxHeight);
+      const words = await typeset(f.value, helvetica);
+      const { size, lines } = fit(words, Math.max(1, boxWidth - 4), boxHeight);
       const step = size * LINE_HEIGHT;
       const top = boxY + (boxHeight + (lines.length - 1) * step - size) / 2 + size * 0.2;
       lines.forEach((l, i) => {
-        page.drawText(l, { ...view.at(boxX + 2, top - i * step), size, font, color: rgb(0.05, 0.05, 0.05) });
+        drawLine(page, l, size, startsRtl(words), x => view.at(boxX + 2 + x, top - i * step), { color: rgb(0.05, 0.05, 0.05) });
       });
     }
   }
@@ -154,19 +85,19 @@ async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
     width = page.getWidth() - margin * 2;
     y = page.getHeight() - margin;
   };
-  const line = async (value, { size = 11, pick = regular, color = rgb(0, 0, 0), indent = 0, gap = 4 } = {}) => {
-    const { text, font } = await pick(value);
-    for (const l of wrap(text, font, size, width - indent)) {
+  const line = async (value, { size = 11, bold = false, color = rgb(0, 0, 0), indent = 0, gap = 4 } = {}) => {
+    const words = await typeset(value, bold ? helveticaBold : helvetica, bold);
+    for (const l of wrap(words, size, width - indent)) {
       if (y - size < margin) newPage();
       y -= size;
-      page.drawText(l, { x: margin + indent, y, size, font, color });
+      drawLine(page, l, size, startsRtl(words), x => ({ x: margin + indent + x, y }), { color });
       y -= gap;
     }
   };
   const grey = rgb(0.38, 0.38, 0.38);
 
   newPage();
-  await line('Signature Certificate', { size: 18, pick: bold, gap: 14 });
+  await line('Signature Certificate', { size: 18, bold: true, gap: 14 });
   await line(`Document: ${doc.title}`);
   await line(`Document ID: ${doc.id}`, { size: 9, color: grey });
   if (doc.original_sha256) await line(`Original file SHA-256: ${doc.original_sha256}`, { size: 9, color: grey });
@@ -174,7 +105,7 @@ async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
   await line(`Completed: ${fmtTime(completedAt)}`, { gap: 18 });
 
   for (const s of signers) {
-    await line(`${s.name}${s.email ? ` <${s.email}>` : ''}`, { pick: bold });
+    await line(`${s.name}${s.email ? ` <${s.email}>` : ''}`, { bold: true });
     if (s.viewed_at) await line(`First viewed: ${fmtTime(s.viewed_at)}`, { size: 9, color: grey, indent: 10 });
     await line(`Signed: ${fmtTime(s.signed_at)}`, { size: 9, color: grey, indent: 10 });
     await line(`IP address: ${s.signed_ip || '-'}`, { size: 9, color: grey, indent: 10, gap: 14 });

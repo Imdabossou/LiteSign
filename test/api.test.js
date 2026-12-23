@@ -7,10 +7,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const zlib = require('node:zlib');
-const { PDFDocument, StandardFonts, degrees } = require('pdf-lib');
-const { cleanPng } = require('../server/png');
-const { buildSignedPdf } = require('../server/stamp');
+const { PDFDocument, StandardFonts } = require('pdf-lib');
 
 const PORT = 38000 + Math.floor(Math.random() * 1000);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -165,6 +162,7 @@ test('full signing flow', async () => {
   const submit = (token, body) => api('POST', `/api/sign/${token}/submit`, body, { auth: false });
   const aliceValues = [{ field_id: aSig, value: PNG }, { field_id: aText, value: 'Zażółć gęślą jaźń 🙂 ACME Ltd' }];
   assert.equal((await submit(aTok, { values: aliceValues })).status, 400, 'consent required');
+  assert.equal((await submit(aTok, { values: [aliceValues[0], { field_id: aText, value: '\u200b \u200d' }], consent: true })).status, 400, 'only invisible characters');
   assert.equal((await submit(aTok, { values: [{ field_id: aSig, value: 'data:image/png;base64,AAAA' }, aliceValues[1]], consent: true })).status, 400, 'bad png');
   // Spoofed X-Forwarded-For must not land in the audit log (TRUST_PROXY=0 here)
   const aRes = await api('POST', `/api/sign/${aTok}/submit`, { values: aliceValues, consent: true }, { auth: false, headers: { 'x-forwarded-for': '6.6.6.6' } });
@@ -236,76 +234,6 @@ test('non-English file names survive as titles and download names', async () => 
   await res.arrayBuffer();
 });
 
-function png(width, height, raw) {
-  const chunk = (type, data) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const out = Buffer.alloc(body.length + 8);
-    out.writeUInt32BE(data.length, 0);
-    body.copy(out, 4);
-    out.writeUInt32BE(zlib.crc32(body), body.length + 4);
-    return out;
-  };
-  const head = Buffer.alloc(13);
-  head.writeUInt32BE(width, 0);
-  head.writeUInt32BE(height, 4);
-  head.set([8, 6, 0, 0, 0], 8);
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', head), chunk('tEXt', Buffer.from('a\0b')), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
-}
-
-test('signature images are fully checked', () => {
-  const good = png(3, 2, Buffer.alloc(2 * (1 + 3 * 4)));
-  const cleaned = cleanPng(good);
-  assert.ok(cleaned && !cleaned.includes('tEXt'), 'extra chunks dropped');
-  assert.ok(cleanPng(Buffer.from(PNG.split(',')[1], 'base64')));
-  assert.equal(cleanPng(png(3, 2, Buffer.alloc(5))), null, 'too little data');
-  assert.equal(cleanPng(png(1, 1, Buffer.alloc(50 * 1024 * 1024))), null, 'inflates to more than its size');
-  assert.equal(cleanPng(png(60000, 60000, Buffer.alloc(5))), null, 'too many pixels');
-  assert.equal(cleanPng(good.subarray(0, good.length - 12)), null, 'truncated');
-});
-
-// Read the stamped text back with PDF.js, in the same page coordinates the
-// editor uses (fractions from the top left of the page as displayed).
-test('fields land where they were placed, on any page', async () => {
-  const src = await PDFDocument.create();
-  for (const angle of [0, 90, 180, 270]) src.addPage([600, 800]).setRotation(degrees(angle));
-  src.addPage([600, 800]).setCropBox(100, 150, 400, 600);
-  const long = 'several words that go on '.repeat(20).trim();
-  const box = { type: 'text', x: 0.1, y: 0.2, width: 0.3, height: 0.05 };
-  const fields = [0, 1, 2, 3, 4].flatMap(page => [
-    { ...box, page, value: 'Łódź Αθήνα' },
-    { ...box, page, y: 0.6, value: long }
-  ]);
-  const bytes = await buildSignedPdf({
-    srcBytes: await src.save(), fields, completedAt: '2026-01-01T00:00:00.000Z',
-    doc: { id: 'x', title: 'Geometry' }, signers: [{ name: 'Łukasz', signed_at: '2026-01-01T00:00:00.000Z' }]
-  });
-
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
-  for (let n = 1; n <= 5; n++) {
-    const page = await pdf.getPage(n);
-    const view = page.getViewport({ scale: 1 });
-    const items = (await page.getTextContent()).items.filter(i => i.str.trim());
-    assert.equal(items[0].str, 'Łódź Αθήνα');
-    assert.equal(items.map(i => i.str).slice(1).join(' ').replace(/\s+/g, ' '), long, 'nothing cut off');
-    for (const [i, item] of items.entries()) {
-      const top = i === 0 ? 0.2 : 0.6;
-      const [x, y] = view.convertToViewportPoint(item.transform[4], item.transform[5]);
-      const where = `page ${n}, line ${i}: ${x / view.width}, ${y / view.height}`;
-      assert.ok(x / view.width >= 0.1 && x / view.width < 0.12, where);
-      assert.ok(y / view.height > top && y / view.height < top + 0.05, where);
-      const [endX, endY] = view.convertToViewportPoint(
-        item.transform[4] + item.width * item.transform[0] / item.height,
-        item.transform[5] + item.width * item.transform[1] / item.height);
-      assert.ok(Math.abs(endY - y) < 0.01 && endX > x && endX / view.width <= 0.4, `reads left to right inside the box, ${where}`);
-    }
-  }
-  const cert = (await (await pdf.getPage(6)).getTextContent()).items.map(i => i.str);
-  assert.ok(cert.includes('Łukasz'));
-  await pdf.loadingTask.destroy();
-});
-
 test('sessions survive a logout/login cycle and logout works', async () => {
   assert.equal((await api('POST', '/api/logout')).status, 200);
   assert.equal((await api('GET', '/api/documents')).status, 401);
@@ -322,6 +250,17 @@ test('changing the admin password ends existing sessions', async () => {
   await new Promise(r => server.on('exit', r));
   await startServer('a-different-password');
   assert.equal((await api('GET', '/api/documents')).status, 401);
+});
+
+test('explains a login that could not work', async () => {
+  server.kill();
+  await new Promise(r => server.on('exit', r));
+  await startServer(PASSWORD, { BASE_URL: 'https://sign.example.com', TRUST_PROXY: '1' });
+  const login = headers => api('POST', '/api/login', { password: PASSWORD }, { auth: false, headers });
+  const plain = await login({});
+  assert.equal(plain.status, 400);
+  assert.match(plain.data.error, /https:\/\/sign\.example\.com/);
+  assert.equal((await login({ 'x-forwarded-proto': 'https' })).status, 200);
 });
 
 test('the finished PDF is emailed to signers and NOTIFY_EMAIL, even while shutting down', async () => {

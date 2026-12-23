@@ -6,6 +6,7 @@ import * as pdfjsLib from '/vendor/pdfjs/build/pdf.min.mjs';
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/build/pdf.worker.min.mjs';
 
 const MAX_PAGE_WIDTH = 900;
+const MAX_CANVAS_PIXELS = 16000000; // iOS draws nothing above 16.7 million
 
 let current = null; // the document on screen, so showing another frees this one
 
@@ -33,7 +34,9 @@ export async function renderPdf(container, url) {
     const base = page.getViewport({ scale: 1 });
     // Render at up to MAX_PAGE_WIDTH CSS px (times DPR for sharpness); CSS
     // then shrinks the canvas to whatever width the screen allows.
-    const viewport = page.getViewport({ scale: (MAX_PAGE_WIDTH / base.width) * dpr });
+    // Very tall pages are held to what every browser can draw.
+    const scale = Math.min((MAX_PAGE_WIDTH / base.width) * dpr, Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height)));
+    const viewport = page.getViewport({ scale });
 
     const wrap = document.createElement('div');
     wrap.className = 'pdf-page-wrap';

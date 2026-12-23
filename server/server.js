@@ -12,6 +12,7 @@ const { checkAdminPassword, passwordMatches, sessionMiddleware, markLoggedIn, is
 const mailer = require('./mailer');
 const { cleanPng } = require('./png');
 const { buildSignedPdf } = require('./stamp');
+const { isBlank } = require('./text');
 
 checkAdminPassword();
 
@@ -147,6 +148,10 @@ app.get('/healthz', (req, res) => {
 app.post('/api/login', loginLimiter, (req, res, next) => {
   const { password } = req.body || {};
   if (!passwordMatches(password)) return res.status(401).json({ error: 'Incorrect password' });
+  // The browser would silently drop the cookie and land back on the login page.
+  if (config.SECURE_COOKIES && !req.secure) {
+    return res.status(400).json({ error: `Log in at ${BASE_URL}. If you are already there, check that your reverse proxy sends X-Forwarded-Proto and that TRUST_PROXY is set.` });
+  }
   // New session ID on login, so a session ID planted before login is useless.
   req.session.regenerate(err => {
     if (err) return next(err);
@@ -443,7 +448,7 @@ signRouter.get('/download', (req, res) => {
 
 // Returns the value to store, or null if it isn't acceptable.
 function cleanValue(field, value) {
-  if (typeof value !== 'string' || !value.trim()) return null;
+  if (typeof value !== 'string' || isBlank(value)) return null;
   if (field.type === 'signature' || field.type === 'initials') {
     const m = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
     if (!m) return null;

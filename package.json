@@ -1,6 +1,6 @@
 {
   "name": "litesign",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "Lightweight self-hosted document signing",
   "main": "server/server.js",
   "scripts": {
@@ -13,11 +13,12 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.1",
     "express-session": "^1.19.0",
-    "helmet": "^8.3.0",
+    "helmet": "^9.0.0",
     "multer": "^2.5.0",
-    "nodemailer": "^10.2.1",
+    "nodemailer": "^11.1.0",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "^6.4.299"
+    "pdfjs-dist": "^6.4.299",
+    "regenerator-runtime": "^0.14.1"
   },
   "engines": {
     "node": ">=22"

@@ -21,6 +21,8 @@ CI runs `npm ci`, `npm test` and the Docker build.
 | `server/auth.js` | Admin login and sessions |
 | `server/db.js` | SQLite schema and automatic upgrades |
 | `server/stamp.js` | Stamps signatures into the PDF and appends the certificate |
+| `server/text.js` | Fonts, line breaking and right-to-left text for stamped PDFs |
+| `server/fonts/` | Fonts for text Helvetica can't show, with their licences |
 | `server/png.js` | Checks submitted signature images |
 | `server/mailer.js` | Signing and completion emails |
 | `server/config.js` | Environment variables |
@@ -29,4 +31,4 @@ CI runs `npm ci`, `npm test` and the Docker build.
 | `public/js/pdfview.js` | PDF rendering with pdf.js |
 | `public/js/theme.js` | Light, dark and system theme |
 
-**Stack:** Node.js and Express 5, `better-sqlite3`, `pdf-lib` and `@pdf-lib/fontkit` (stamping PDFs), `pdfjs-dist` (rendering in the browser, served by the app; its bundled Liberation Sans is also stamped into PDFs for text Helvetica can't show), `nodemailer`, `multer`, `helmet` and `express-rate-limit`.
+**Stack:** Node.js and Express 5, `better-sqlite3`, `pdf-lib` and `@pdf-lib/fontkit` (stamping PDFs), `pdfjs-dist` (rendering in the browser, served by the app; its bundled Liberation Sans is also used for stamping), `nodemailer`, `multer`, `helmet` and `express-rate-limit`.

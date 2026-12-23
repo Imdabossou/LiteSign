@@ -1,15 +1,16 @@
 const express = require('express');
 const multer = require('multer');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { PDFDocument } = require('pdf-lib');
 const config = require('./config');
 const db = require('./db');
-const { checkAdminPassword, passwordMatches, sessionMiddleware, requireAuth } = require('./auth');
+const { checkAdminPassword, passwordMatches, sessionMiddleware, markLoggedIn, isLoggedIn, requireAuth } = require('./auth');
 const mailer = require('./mailer');
+const { cleanPng } = require('./png');
 const { buildSignedPdf } = require('./stamp');
 
 checkAdminPassword();
@@ -40,7 +41,12 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false
 }));
 
-app.use(express.json({ limit: '5mb' }));
+// Submitted signatures are the only large JSON bodies. That route parses its
+// own, after rate limiting and checking the link.
+const parseJson = express.json();
+app.use((req, res, next) => (/^\/api\/sign\//i.test(req.path) ? next() : parseJson(req, res, next)));
+// Documents and signer details must not linger in browser or proxy caches.
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.use(sessionMiddleware());
 
 // Defence in depth against cross-site requests: a browser always sends Origin
@@ -83,6 +89,7 @@ const upload = multer({
     destination: FILES_DIR,
     filename: (req, file, cb) => cb(null, `${newId()}.pdf`)
   }),
+  defParamCharset: 'utf8', // browsers send file names as UTF-8
   limits: { fileSize: config.MAX_UPLOAD_MB * 1024 * 1024, files: 1, fields: 5 }
 });
 
@@ -92,7 +99,11 @@ function now() { return new Date().toISOString(); }
 // would let anyone write whatever IP they like into the audit log.
 function clientIp(req) { return (req.ip || req.socket.remoteAddress || '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, ''); }
 function signUrl(token) { return `${BASE_URL}/sign.html?token=${token}`; }
-function safeFilename(title) { return (title || 'document').replace(/[^a-z0-9\- _]/gi, '_').slice(0, 100); }
+// Any language is fine; only drop what file systems reject.
+function safeFilename(title) {
+  const name = [...String(title || '').replace(/[\p{Cc}\p{Cf}<>:"/\\|?*]/gu, '_')].slice(0, 100).join('').replace(/^[. ]+/, '');
+  return name || 'document';
+}
 function sha256(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
 
 function httpError(status, message) {
@@ -100,8 +111,10 @@ function httpError(status, message) {
 }
 
 function logAudit(documentId, event, detail, ip) {
-  db.prepare('INSERT INTO audit_log (document_id, event, detail, ip, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(documentId, event, detail || null, ip || null, now());
+  // Does nothing if the document was deleted meanwhile (e.g. while emails were going out).
+  db.prepare(`INSERT INTO audit_log (document_id, event, detail, ip, created_at)
+    SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM documents WHERE id = ?)`)
+    .run(documentId, event, detail || null, ip || null, now(), documentId);
 }
 
 const getDoc = id => db.prepare('SELECT * FROM documents WHERE id = ?').get(id);
@@ -137,7 +150,7 @@ app.post('/api/login', loginLimiter, (req, res, next) => {
   // New session ID on login, so a session ID planted before login is useless.
   req.session.regenerate(err => {
     if (err) return next(err);
-    req.session.authed = true;
+    markLoggedIn(req.session);
     req.session.save(err2 => err2 ? next(err2) : res.json({ ok: true }));
   });
 });
@@ -150,7 +163,7 @@ app.post('/api/logout', (req, res) => {
 });
 
 app.get('/api/session', (req, res) => {
-  res.json({ authed: !!(req.session && req.session.authed) });
+  res.json({ authed: isLoggedIn(req) });
 });
 
 app.get('/api/mailer/status', requireAuth, (req, res) => {
@@ -333,6 +346,7 @@ app.delete('/api/fields/:id', requireAuth, (req, res) => {
 async function emailSigner(doc, signer, note, ip, event) {
   const url = signUrl(signer.token);
   if (!signer.email || !mailer.isConfigured()) return { emailed: false, emailError: null };
+  if (!BASE_URL) return { emailed: false, emailError: 'BASE_URL is not set on the server, so links can\'t be emailed' };
   try {
     await mailer.sendSigningRequest({ to: signer.email, signerName: signer.name, documentTitle: doc.title, signUrl: url, senderNote: note });
     logAudit(doc.id, event, `signing request to ${signer.email}`, ip);
@@ -427,18 +441,20 @@ signRouter.get('/download', (req, res) => {
   res.download(p, `${safeFilename(doc.title)}_signed.pdf`);
 });
 
-function validValue(field, value) {
-  if (typeof value !== 'string' || !value.trim()) return false;
+// Returns the value to store, or null if it isn't acceptable.
+function cleanValue(field, value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
   if (field.type === 'signature' || field.type === 'initials') {
     const m = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
-    if (!m) return false;
+    if (!m) return null;
     const bytes = Buffer.from(m[1], 'base64');
-    return bytes.length <= MAX_SIGNATURE_BYTES && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const png = bytes.length <= MAX_SIGNATURE_BYTES ? cleanPng(bytes) : null;
+    return png && `data:image/png;base64,${png.toString('base64')}`;
   }
-  return value.length <= (field.type === 'date' ? 50 : 500);
+  return value.length <= (field.type === 'date' ? 50 : 500) ? value.trim() : null;
 }
 
-signRouter.post('/submit', async (req, res) => {
+signRouter.post('/submit', express.json({ limit: '5mb' }), async (req, res) => {
   const { signer, doc } = req;
   if (signer.status === 'signed') throw httpError(400, 'You have already signed this document');
   if (doc.status !== 'pending') throw httpError(409, doc.status === 'voided' ? 'This document has been cancelled' : 'This document is no longer accepting signatures');
@@ -447,9 +463,12 @@ signRouter.post('/submit', async (req, res) => {
   if (!Array.isArray(values)) throw httpError(400, 'Missing values');
 
   const fields = db.prepare('SELECT * FROM fields WHERE signer_id = ?').all(signer.id);
-  const valueMap = new Map(values.filter(v => v && typeof v === 'object').map(v => [v.field_id, v.value]));
+  const submitted = new Map(values.filter(v => v && typeof v === 'object').map(v => [v.field_id, v.value]));
+  const clean = new Map();
   for (const f of fields) {
-    if (!validValue(f, valueMap.get(f.id))) throw httpError(400, `Field "${f.label || f.type}" is missing or invalid`);
+    const value = cleanValue(f, submitted.get(f.id));
+    if (value === null) throw httpError(400, `Field "${f.label || f.type}" is missing or invalid`);
+    clean.set(f.id, value);
   }
 
   const ip = clientIp(req);
@@ -459,7 +478,7 @@ signRouter.post('/submit', async (req, res) => {
       .run(now(), ip, signer.id);
     if (r.changes === 0) return false;
     const setValue = db.prepare('UPDATE fields SET value = ? WHERE id = ?');
-    for (const f of fields) setValue.run(String(valueMap.get(f.id)).trim(), f.id);
+    for (const f of fields) setValue.run(clean.get(f.id), f.id);
     logAudit(doc.id, 'signer_consented', `${signer.name} agreed to sign electronically`, ip);
     logAudit(doc.id, 'signer_signed', signer.name, ip);
     return true;
@@ -474,54 +493,87 @@ signRouter.post('/submit', async (req, res) => {
       completed = true;
     } catch (e) {
       // The signature itself is saved; the sender can retry completion from the dashboard.
-      console.error(`[finalize] ${doc.id}:`, e);
-      logAudit(doc.id, 'completion_failed', e.message, null);
+      // (Status 409 means they cancelled it in the meantime; nothing failed.)
+      if (e.status !== 409) {
+        console.error(`[finalize] ${doc.id}:`, e);
+        logAudit(doc.id, 'completion_failed', e.message, null);
+      }
     }
   }
   res.json({ ok: true, completed });
 });
 
-async function finalizeDocument(documentId) {
+// Two overlapping runs would each write a file with a different hash, so a
+// second call (e.g. a double-clicked retry) joins the one in progress.
+const finalizing = new Map();
+function finalizeDocument(documentId) {
+  if (!finalizing.has(documentId)) {
+    finalizing.set(documentId, completeDocument(documentId).finally(() => finalizing.delete(documentId)));
+  }
+  return finalizing.get(documentId);
+}
+
+async function completeDocument(documentId) {
   const doc = getDoc(documentId);
   const signers = getSigners(documentId);
   const fields = getFields(documentId);
   const completedAt = now();
 
   const srcBytes = fs.readFileSync(path.join(FILES_DIR, path.basename(doc.original_filename)));
-  const finalBytes = await buildSignedPdf({ srcBytes, doc, signers, fields, completedAt });
+  const finalBytes = Buffer.from(await buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }));
   const hash = sha256(finalBytes);
 
   const outPath = path.join(FILES_DIR, `completed_${documentId}.pdf`);
-  fs.writeFileSync(`${outPath}.tmp`, finalBytes);
-  fs.renameSync(`${outPath}.tmp`, outPath);
-  db.prepare("UPDATE documents SET status = 'completed', completed_at = ?, completed_sha256 = ? WHERE id = ?")
-    .run(completedAt, hash, documentId);
-  logAudit(documentId, 'document_completed', `sha256:${hash}`, null);
+  const tmpPath = `${outPath}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, finalBytes);
+    db.transaction(() => {
+      // The sender may have cancelled or deleted it while the PDF was being built.
+      const r = db.prepare("UPDATE documents SET status = 'completed', completed_at = ?, completed_sha256 = ? WHERE id = ? AND status = 'pending'")
+        .run(completedAt, hash, documentId);
+      if (r.changes === 0) throw httpError(409, 'This document is no longer awaiting completion');
+      logAudit(documentId, 'document_completed', `sha256:${hash}`, null);
+      fs.renameSync(tmpPath, outPath);
+    })();
+  } finally {
+    fs.rmSync(tmpPath, { force: true });
+  }
 
-  if (mailer.isConfigured()) {
-    for (const s of signers) {
-      if (!s.email) continue;
-      try {
-        await mailer.sendCompletionCopy({
-          to: s.email,
-          signerName: s.name,
-          documentTitle: doc.title,
-          downloadNote: 'A copy of the fully signed document is attached.',
-          attachment: { filename: `${safeFilename(doc.title)}_signed.pdf`, content: Buffer.from(finalBytes) }
-        });
-        logAudit(documentId, 'completion_email_sent', s.email, null);
-      } catch (e) {
-        logAudit(documentId, 'completion_email_failed', `${s.email}: ${e.message}`, null);
-      }
+  // Not awaited: the last signer shouldn't have to wait for everyone's email.
+  const job = sendCompletionEmails(doc, signers, finalBytes)
+    .catch(e => console.error(`[mailer] ${documentId}:`, e))
+    .finally(() => emailJobs.delete(job));
+  emailJobs.add(job);
+}
+
+const emailJobs = new Set(); // shutdown waits for these
+async function sendCompletionEmails(doc, signers, content) {
+  if (!mailer.isConfigured()) return;
+  const recipients = signers.filter(s => s.email).map(s => ({ email: s.email, name: s.name }));
+  const notify = config.NOTIFY_EMAIL;
+  if (notify && !recipients.some(r => r.email.toLowerCase() === notify.toLowerCase())) recipients.push({ email: notify, name: 'there' });
+  for (const r of recipients) {
+    try {
+      await mailer.sendCompletionCopy({
+        to: r.email,
+        signerName: r.name,
+        documentTitle: doc.title,
+        downloadNote: 'A copy of the fully signed document is attached.',
+        attachment: { filename: `${safeFilename(doc.title)}_signed.pdf`, content }
+      });
+      logAudit(doc.id, 'completion_email_sent', r.email, null);
+    } catch (e) {
+      logAudit(doc.id, 'completion_email_failed', `${r.email}: ${e.message}`, null);
     }
   }
 }
 
 // ---------- Static frontend ----------
 // PDF.js is served from the installed npm package, so signers' browsers never
-// touch a third-party CDN.
+// touch a third-party CDN. The URLs carry no version, so browsers must check
+// for changes: after an upgrade, a mix of old and new files doesn't work.
 for (const dir of ['build', 'cmaps', 'standard_fonts', 'wasm', 'iccs']) {
-  app.use(`/vendor/pdfjs/${dir}`, express.static(path.join(PDFJS_DIR, dir), { maxAge: '7d', immutable: true }));
+  app.use(`/vendor/pdfjs/${dir}`, express.static(path.join(PDFJS_DIR, dir)));
 }
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));
 
@@ -548,17 +600,22 @@ app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   res.status(status).json({ error: message });
 });
 
-const server = app.listen(config.PORT, () => {
+const server = app.listen(config.PORT, err => {
+  if (err) {
+    console.error(`[server] Could not listen on port ${config.PORT}: ${err.message}`);
+    process.exit(1);
+  }
   console.log(`LiteSign listening on port ${config.PORT}`);
   if (!BASE_URL) console.warn('[config] BASE_URL is not set; signing links will be relative and won\'t work in emails.');
 });
 
 function shutdown() {
-  server.close(() => {
+  server.close(async () => {
+    await Promise.all(emailJobs);
     db.close();
     process.exit(0);
   });
-  setTimeout(() => process.exit(0), 5000).unref();
+  setTimeout(() => process.exit(0), 9000).unref();
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

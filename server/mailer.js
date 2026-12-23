@@ -17,6 +17,10 @@ if (SMTP_HOST) {
     host: SMTP_HOST,
     port: SMTP_PORT,
     secure: SMTP_SECURE, // true for 465, false for 587/25 (STARTTLS)
+    // Give up on an unreachable server while the sender is still waiting.
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 60000,
     auth: (SMTP_USER && SMTP_PASS) ? { user: SMTP_USER, pass: SMTP_PASS } : undefined
   });
   configured = true;

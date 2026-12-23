@@ -6,14 +6,15 @@ All configuration is through environment variables (or `.env` with Compose).
 
 | Variable         | Default      | What it does |
 |------------------|--------------|--------------|
-| `ADMIN_PASSWORD` | *(required)* | Password for the single admin login. The app won't start without one, or with `changeme`. |
-| `BASE_URL`       | *(unset)*    | Public URL, e.g. `https://sign.example.com`. Used to build signing links; an `https://` URL also turns on secure cookies. |
+| `ADMIN_PASSWORD` | *(required)* | Password for the single admin login. Changing it logs out every existing session. The app won't start without one, or with `changeme`. |
+| `BASE_URL`       | *(unset)*    | Public URL, e.g. `https://sign.example.com`. Used to build signing links, and required for emailing them; an `https://` URL also turns on secure cookies. |
 | `SMTP_HOST`      | *(unset)*    | SMTP server. Leave unset to send links yourself. Works with Gmail (app password), SendGrid, Mailgun, SES, Postmark, your own server… |
 | `SMTP_PORT`      | `587`        | 587/25 use STARTTLS automatically; 465 uses implicit TLS. |
 | `SMTP_SECURE`    | `false`      | Set `true` to force implicit TLS (automatic on port 465). |
 | `SMTP_USER`      | *(unset)*    | SMTP username, if your provider needs one. |
 | `SMTP_PASS`      | *(unset)*    | SMTP password, app password or API key. |
 | `SMTP_FROM`      | `SMTP_USER`  | From address on outgoing emails. |
+| `NOTIFY_EMAIL`   | *(unset)*    | Also email the finished PDF to this address (usually your own) when everyone has signed. |
 | `APP_NAME`       | `LiteSign`   | Name shown in emails ("Sent via …"). |
 | `TRUST_PROXY`    | `1`          | Reverse-proxy hops in front of the app. Needed for correct signer IPs and secure cookies. Set `0` if nothing is in front of it. |
 | `MAX_UPLOAD_MB`  | `25`         | Largest PDF you can upload. |
@@ -51,7 +52,7 @@ docker run -d \
 
 - Add your signers (each gets their own colour), then click to place **signature**, **initials**, **text** and **date** fields. Drag to move, drag the corner to resize, and double-click a text field to label it ("Company name", "Job title"…).
 - Copy a link or resend an email at any time. Cancelling a request stops its links working immediately, which is useful if you sent the wrong version.
-- Signers agree to sign electronically, a "Next field" button walks them through every field, and they can download the finished copy from the same link.
+- Signers agree to sign electronically, a "Next field" button walks them through every field, a signature or initials only need drawing once, and they can download the finished copy from the same link.
 - When everyone has signed, LiteSign stamps every value into the PDF and appends a **signature certificate**: each signer's name, email, when they first opened the document, when they signed, and from what IP, plus the SHA-256 of the original file. Every signer is emailed the completed PDF, and its SHA-256 is kept in the audit trail so you can later prove the file hasn't changed.
 
 ![Signed signature page and the appended signature certificate](screenshots/certificate.png)
@@ -83,9 +84,13 @@ Everything lives in the `/app/data` volume:
 - `files/`: the uploaded originals and the completed, signed PDFs
 
 ```bash
-docker run --rm -v litesign_data:/data -v "$(pwd)":/backup alpine \
-  tar czf /backup/litesign-backup.tar.gz /data
+docker stop litesign
+docker run --rm --volumes-from litesign -v "$(pwd)":/backup alpine \
+  tar czf /backup/litesign-backup.tar.gz -C /app data
+docker start litesign
 ```
+
+Stopping it first means the database can't change halfway through the copy. Check the archive with `tar tzf litesign-backup.tar.gz`: it should list `data/litesign.sqlite`.
 
 Upgrading is `git pull && docker compose up -d --build`. The database upgrades itself on start-up.
 

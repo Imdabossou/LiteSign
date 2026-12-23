@@ -37,6 +37,12 @@ function sessionSecret() {
   return secret;
 }
 
+// Ties each session to the password it was opened with, so changing
+// ADMIN_PASSWORD logs out everyone who used the old one.
+const passwordTag = crypto.createHmac('sha256', sessionSecret()).update(`admin:${config.ADMIN_PASSWORD}`).digest('hex');
+function markLoggedIn(sess) { sess.auth = passwordTag; }
+function isLoggedIn(req) { return !!req.session && req.session.auth === passwordTag; }
+
 // Sessions live in the same SQLite file as everything else, instead of
 // express-session's default MemoryStore (which leaks and forgets on restart).
 class SqliteStore extends session.Store {
@@ -104,9 +110,9 @@ function sessionMiddleware() {
 }
 
 function requireAuth(req, res, next) {
-  if (req.session && req.session.authed) return next();
+  if (isLoggedIn(req)) return next();
   if (req.originalUrl.startsWith('/api/')) return res.status(401).json({ error: 'unauthorized' });
   return res.redirect('/login.html');
 }
 
-module.exports = { checkAdminPassword, passwordMatches, sessionMiddleware, requireAuth };
+module.exports = { checkAdminPassword, passwordMatches, sessionMiddleware, markLoggedIn, isLoggedIn, requireAuth };

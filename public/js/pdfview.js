@@ -7,10 +7,16 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/build/pdf.worker.min.mjs
 
 const MAX_PAGE_WIDTH = 900;
 
+let current = null; // the document on screen, so showing another frees this one
+
 export async function renderPdf(container, url) {
+  if (current) { current.observer.disconnect(); current.pdf.loadingTask.destroy(); current = null; }
   container.innerHTML = '<div class="empty">Loading document…</div>';
   const pdf = await pdfjsLib.getDocument({
     url,
+    // One request for the whole file. Range requests would use up the
+    // signing page's rate limit on a large PDF.
+    disableRange: true,
     cMapUrl: '/vendor/pdfjs/cmaps/',
     cMapPacked: true,
     standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
@@ -19,7 +25,7 @@ export async function renderPdf(container, url) {
   }).promise;
 
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const pages = [];
+  const pages = new Map(); // element -> what's needed to draw it
   const frag = document.createDocumentFragment();
 
   for (let n = 1; n <= pdf.numPages; n++) {
@@ -35,26 +41,47 @@ export async function renderPdf(container, url) {
     wrap.style.maxWidth = `${MAX_PAGE_WIDTH}px`;
     wrap.style.aspectRatio = `${base.width} / ${base.height}`;
     wrap.setAttribute('aria-label', `Page ${n} of ${pdf.numPages}`);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(viewport.width);
-    canvas.height = Math.floor(viewport.height);
-    wrap.appendChild(canvas);
     frag.appendChild(wrap);
-    pages.push({ el: wrap, page, viewport, canvas });
+    pages.set(wrap, { page, viewport, canvas: null, task: null });
   }
+
+  // Only pages near the screen keep a canvas. Phones run out of canvas
+  // memory on long documents and show blank pages otherwise.
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) draw(target, pages.get(target));
+      else release(pages.get(target));
+    }
+  }, { rootMargin: '1500px 0px' });
 
   container.innerHTML = '';
   container.appendChild(frag);
+  for (const el of pages.keys()) observer.observe(el);
+  current = { pdf, observer };
+  return [...pages.keys()];
+}
 
-  // Render page images after layout so the first page appears quickly.
-  (async () => {
-    for (const p of pages) {
-      await p.page.render({ canvas: p.canvas, canvasContext: p.canvas.getContext('2d'), viewport: p.viewport }).promise;
-    }
-  })().catch(e => console.error('PDF render failed', e));
+async function draw(el, p) {
+  if (p.canvas) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(p.viewport.width);
+  canvas.height = Math.floor(p.viewport.height);
+  p.canvas = canvas;
+  el.prepend(canvas);
+  p.task = p.page.render({ canvas, viewport: p.viewport });
+  try {
+    await p.task.promise;
+  } catch (e) {
+    if (e.name !== 'RenderingCancelledException') console.error('PDF render failed', e);
+  }
+}
 
-  return pages.map(p => p.el);
+function release(p) {
+  if (!p.canvas) return;
+  p.task.cancel();
+  p.canvas.width = p.canvas.height = 0; // frees the memory straight away
+  p.canvas.remove();
+  p.canvas = p.task = null;
 }
 
 // Position an absolutely-placed overlay using fractional (0..1) coordinates.

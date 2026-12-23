@@ -45,15 +45,15 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="sigModalTitle">
       <h3 id="sigModalTitle">Add your signature</h3>
       <div class="tabs" role="tablist">
-        <button class="tab-btn active" id="tabDraw" role="tab">Draw</button>
-        <button class="tab-btn" id="tabType" role="tab">Type</button>
+        <button class="tab-btn active" id="tabDraw" role="tab" aria-selected="true" aria-controls="drawPane">Draw</button>
+        <button class="tab-btn" id="tabType" role="tab" aria-selected="false" aria-controls="typePane">Type</button>
       </div>
-      <div id="drawPane">
+      <div id="drawPane" role="tabpanel" aria-labelledby="tabDraw">
         <canvas class="sigpad-canvas" id="sigCanvas"></canvas>
-        <p class="hint">Draw with your mouse, trackpad or finger.</p>
+        <p class="hint" id="drawHint">Draw with your mouse, trackpad or finger.</p>
       </div>
-      <div id="typePane" hidden>
-        <input id="typedSig" maxlength="80" autocomplete="name" placeholder="Type your name" />
+      <div id="typePane" role="tabpanel" aria-labelledby="tabType" hidden>
+        <input id="typedSig" maxlength="80" aria-label="Your name" autocomplete="name" placeholder="Type your name" />
         <div class="typed-preview" id="typedPreview"></div>
       </div>
       <div class="modal-actions">
@@ -69,7 +69,7 @@
   <div class="modal-overlay" id="textModal" hidden>
     <form class="modal" role="dialog" aria-modal="true" aria-labelledby="textModalTitle" id="textForm">
       <h3 id="textModalTitle">Enter text</h3>
-      <input id="textInput" maxlength="500" required />
+      <input id="textInput" aria-labelledby="textModalTitle" maxlength="500" required />
       <div class="modal-actions">
         <span class="spacer"></span>
         <button class="btn secondary" type="button" id="textCancel">Cancel</button>

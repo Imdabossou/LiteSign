@@ -24,6 +24,9 @@ Self-hosted PDF e-signing. Node.js 22 + Express 5 + better-sqlite3 + pdf-lib, on
 - The server refuses to start with an empty `ADMIN_PASSWORD` or `changeme`.
 - For local test copies, use a throwaway `DATA_DIR` and a free high port.
 - `TRUST_PROXY` must match the number of proxies in front, or signer IPs in the audit trail and certificate will be wrong.
+- Field positions are fractions of the page as displayed (cropped and rotated). Anything drawn into the PDF must go through `visiblePage()` in `server/stamp.js`.
+- Whatever a signer can submit must be stampable: a value that makes `buildSignedPdf` throw leaves the document stuck.
+- `server/stamp.js` reads fonts from `pdfjs-dist/standard_fonts`; the Dockerfile must keep that folder.
 
 ## Left for later on purpose
 

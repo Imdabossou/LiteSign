@@ -4,9 +4,13 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { PDFDocument, StandardFonts } = require('pdf-lib');
+const zlib = require('node:zlib');
+const { PDFDocument, StandardFonts, degrees } = require('pdf-lib');
+const { cleanPng } = require('../server/png');
+const { buildSignedPdf } = require('../server/stamp');
 
 const PORT = 38000 + Math.floor(Math.random() * 1000);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -39,17 +43,16 @@ async function makePdf(pages = 2) {
   return Buffer.from(await pdf.save());
 }
 
-async function uploadPdf(bytes, title = 'Test NDA') {
+async function uploadPdf(bytes, title = 'Test NDA', filename = 'test.pdf') {
   const fd = new FormData();
   fd.append('title', title);
-  fd.append('file', new Blob([bytes], { type: 'application/pdf' }), 'test.pdf');
+  fd.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
   return api('POST', '/api/documents', fd);
 }
 
-before(async () => {
-  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'litesign-test-'));
+async function startServer(password, env = {}) {
   server = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'server.js')], {
-    env: { ...process.env, PORT, DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, BASE_URL: BASE, TRUST_PROXY: '0', SMTP_HOST: '' },
+    env: { ...process.env, PORT, DATA_DIR: dataDir, ADMIN_PASSWORD: password, BASE_URL: BASE, TRUST_PROXY: '0', SMTP_HOST: '', ...env },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let log = '';
@@ -59,6 +62,11 @@ before(async () => {
     await new Promise(r => setTimeout(r, 100));
   }
   throw new Error('server did not start:\n' + log);
+}
+
+before(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'litesign-test-'));
+  await startServer(PASSWORD);
 });
 
 after(() => {
@@ -208,9 +216,157 @@ test('voiding a document kills its links', async () => {
   assert.equal((await api('GET', `/api/documents/${docId}`)).status, 404);
 });
 
+test('non-English file names survive as titles and download names', async () => {
+  const docId = (await uploadPdf(await makePdf(1), '', 'Umowa Zażółć.pdf')).data.id;
+  assert.equal((await api('GET', `/api/documents/${docId}`)).data.title, 'Umowa Zażółć');
+  const s = (await api('POST', `/api/documents/${docId}/signers`, { name: 'Dan' })).data.id;
+  const f = (await api('POST', `/api/documents/${docId}/fields`, { signer_id: s, type: 'signature', page: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.04 })).data.id;
+  await api('POST', `/api/documents/${docId}/send`, {});
+  const token = (await api('GET', `/api/documents/${docId}`)).data.signers[0].token;
+  const submit = value => api('POST', `/api/sign/${token}/submit`, { values: [{ field_id: f, value }], consent: true }, { auth: false });
+
+  // Right first bytes, broken image: must be refused, or the document could never complete.
+  const broken = Buffer.concat([Buffer.from(PNG.split(',')[1], 'base64').subarray(0, 8), Buffer.alloc(40)]);
+  assert.equal((await submit(`data:image/png;base64,${broken.toString('base64')}`)).status, 400);
+  assert.equal((await submit(PNG)).data.completed, true);
+
+  const res = await fetch(`${BASE}/api/sign/${token}/download`);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.ok(decodeURIComponent(res.headers.get('content-disposition')).includes('Umowa Zażółć_signed.pdf'));
+  await res.arrayBuffer();
+});
+
+function png(width, height, raw) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(zlib.crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', head), chunk('tEXt', Buffer.from('a\0b')), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('signature images are fully checked', () => {
+  const good = png(3, 2, Buffer.alloc(2 * (1 + 3 * 4)));
+  const cleaned = cleanPng(good);
+  assert.ok(cleaned && !cleaned.includes('tEXt'), 'extra chunks dropped');
+  assert.ok(cleanPng(Buffer.from(PNG.split(',')[1], 'base64')));
+  assert.equal(cleanPng(png(3, 2, Buffer.alloc(5))), null, 'too little data');
+  assert.equal(cleanPng(png(1, 1, Buffer.alloc(50 * 1024 * 1024))), null, 'inflates to more than its size');
+  assert.equal(cleanPng(png(60000, 60000, Buffer.alloc(5))), null, 'too many pixels');
+  assert.equal(cleanPng(good.subarray(0, good.length - 12)), null, 'truncated');
+});
+
+// Read the stamped text back with PDF.js, in the same page coordinates the
+// editor uses (fractions from the top left of the page as displayed).
+test('fields land where they were placed, on any page', async () => {
+  const src = await PDFDocument.create();
+  for (const angle of [0, 90, 180, 270]) src.addPage([600, 800]).setRotation(degrees(angle));
+  src.addPage([600, 800]).setCropBox(100, 150, 400, 600);
+  const long = 'several words that go on '.repeat(20).trim();
+  const box = { type: 'text', x: 0.1, y: 0.2, width: 0.3, height: 0.05 };
+  const fields = [0, 1, 2, 3, 4].flatMap(page => [
+    { ...box, page, value: 'Łódź Αθήνα' },
+    { ...box, page, y: 0.6, value: long }
+  ]);
+  const bytes = await buildSignedPdf({
+    srcBytes: await src.save(), fields, completedAt: '2026-01-01T00:00:00.000Z',
+    doc: { id: 'x', title: 'Geometry' }, signers: [{ name: 'Łukasz', signed_at: '2026-01-01T00:00:00.000Z' }]
+  });
+
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+  for (let n = 1; n <= 5; n++) {
+    const page = await pdf.getPage(n);
+    const view = page.getViewport({ scale: 1 });
+    const items = (await page.getTextContent()).items.filter(i => i.str.trim());
+    assert.equal(items[0].str, 'Łódź Αθήνα');
+    assert.equal(items.map(i => i.str).slice(1).join(' ').replace(/\s+/g, ' '), long, 'nothing cut off');
+    for (const [i, item] of items.entries()) {
+      const top = i === 0 ? 0.2 : 0.6;
+      const [x, y] = view.convertToViewportPoint(item.transform[4], item.transform[5]);
+      const where = `page ${n}, line ${i}: ${x / view.width}, ${y / view.height}`;
+      assert.ok(x / view.width >= 0.1 && x / view.width < 0.12, where);
+      assert.ok(y / view.height > top && y / view.height < top + 0.05, where);
+      const [endX, endY] = view.convertToViewportPoint(
+        item.transform[4] + item.width * item.transform[0] / item.height,
+        item.transform[5] + item.width * item.transform[1] / item.height);
+      assert.ok(Math.abs(endY - y) < 0.01 && endX > x && endX / view.width <= 0.4, `reads left to right inside the box, ${where}`);
+    }
+  }
+  const cert = (await (await pdf.getPage(6)).getTextContent()).items.map(i => i.str);
+  assert.ok(cert.includes('Łukasz'));
+  await pdf.loadingTask.destroy();
+});
+
 test('sessions survive a logout/login cycle and logout works', async () => {
   assert.equal((await api('POST', '/api/logout')).status, 200);
   assert.equal((await api('GET', '/api/documents')).status, 401);
   await api('POST', '/api/login', { password: PASSWORD });
   assert.equal((await api('GET', '/api/documents')).status, 200);
+});
+
+test('changing the admin password ends existing sessions', async () => {
+  server.kill();
+  await new Promise(r => server.on('exit', r));
+  await startServer(PASSWORD);
+  assert.equal((await api('GET', '/api/documents')).status, 200, 'a plain restart keeps you logged in');
+  server.kill();
+  await new Promise(r => server.on('exit', r));
+  await startServer('a-different-password');
+  assert.equal((await api('GET', '/api/documents')).status, 401);
+});
+
+test('the finished PDF is emailed to signers and NOTIFY_EMAIL, even while shutting down', async () => {
+  const mails = [];
+  const smtp = net.createServer(sock => {
+    let buf = '', inData = false;
+    sock.on('error', () => {});
+    sock.write('220 test\r\n');
+    sock.on('data', d => {
+      buf += d;
+      if (inData) {
+        if (!buf.endsWith('\r\n.\r\n')) return;
+        mails.push(buf);
+        buf = '';
+        inData = false;
+        setTimeout(() => sock.write('250 ok\r\n'), 200); // slow enough to be interrupted
+        return;
+      }
+      if (!buf.endsWith('\r\n')) return;
+      const command = buf.slice(0, 4).toUpperCase();
+      buf = '';
+      if (command === 'DATA') inData = true;
+      sock.write(inData ? '354 go\r\n' : command === 'QUIT' ? '221 bye\r\n' : '250 ok\r\n');
+    });
+  });
+  await new Promise(r => smtp.listen(0, '127.0.0.1', r));
+  try {
+    server.kill();
+    await new Promise(r => server.on('exit', r));
+    await startServer(PASSWORD, { SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.address().port), SMTP_FROM: 'app@example.com', NOTIFY_EMAIL: 'owner@example.com' });
+    await api('POST', '/api/login', { password: PASSWORD });
+
+    const docId = (await uploadPdf(await makePdf(1), 'Mailed')).data.id;
+    const s = (await api('POST', `/api/documents/${docId}/signers`, { name: 'Eve', email: 'eve@example.com' })).data.id;
+    const f = (await api('POST', `/api/documents/${docId}/fields`, { signer_id: s, type: 'text', page: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.04 })).data.id;
+    const sent = await api('POST', `/api/documents/${docId}/send`, {});
+    assert.equal(sent.data.links[0].emailed, true);
+    const token = new URL(sent.data.links[0].url).searchParams.get('token');
+    const r = await api('POST', `/api/sign/${token}/submit`, { values: [{ field_id: f, value: 'Eve' }], consent: true }, { auth: false });
+    assert.equal(r.data.completed, true);
+
+    server.kill();
+    await new Promise(r2 => server.on('exit', r2));
+    const to = mails.map(m => /^To: (.*)$/m.exec(m)[1].trim());
+    assert.deepEqual(to, ['eve@example.com', 'eve@example.com', 'owner@example.com']);
+    assert.ok(mails[2].includes('Mailed_signed.pdf'));
+  } finally { smtp.close(); }
 });

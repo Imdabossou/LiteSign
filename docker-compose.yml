@@ -16,6 +16,9 @@ services:
       - SMTP_USER=${SMTP_USER:-}
       - SMTP_PASS=${SMTP_PASS:-}
       - SMTP_FROM=${SMTP_FROM:-}
+      - NOTIFY_EMAIL=${NOTIFY_EMAIL:-}
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-25}
+      - SESSION_SECRET=${SESSION_SECRET:-}
       - APP_NAME=${APP_NAME:-LiteSign}
     volumes:
       - litesign_data:/app/data

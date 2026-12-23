@@ -8,6 +8,7 @@ const $ = id => document.getElementById(id);
 let data = null;
 let pages = [];
 let current = null;
+let submitted = false;
 const values = {};
 
 const isImage = f => f.type === 'signature' || f.type === 'initials';
@@ -166,7 +167,14 @@ $('textCancel').addEventListener('click', () => { $('textModal').hidden = true; 
 // ---------- Signature pad ----------
 const sigCanvas = $('sigCanvas');
 const sigCtx = sigCanvas.getContext('2d');
-let drawing = false, hasInk = false, last = null;
+let hasInk = false, last = null, padWidth = 0, padRatio = 1;
+let activePointer = null; // one finger draws; a resting palm is ignored
+const DRAW_HINT = $('drawHint').textContent;
+// What was last used for each kind of field, offered again for the next one
+// so nobody has to draw their initials on every page.
+const previous = {};
+let padVersion = 0; // changes whenever the pad is wiped
+let reused = null; // the earlier drawing on the pad, while it's unchanged
 
 function sizeCanvas() {
   const ratio = window.devicePixelRatio || 1;
@@ -177,8 +185,40 @@ function sizeCanvas() {
   sigCtx.lineCap = 'round';
   sigCtx.lineJoin = 'round';
   sigCtx.strokeStyle = '#111';
+  padWidth = sigCanvas.clientWidth;
+  padRatio = ratio;
   hasInk = false;
+  reused = null;
+  activePointer = null;
+  padVersion++;
+  $('drawHint').textContent = DRAW_HINT;
 }
+
+// Put an earlier drawing back on the pad, ready to use, add to or clear.
+function showDrawing(saved, hint = 'Same as last time. Clear to draw a new one.') {
+  const version = padVersion;
+  const img = new Image();
+  img.onload = () => {
+    if (version !== padVersion || hasInk || activePointer !== null) return;
+    const w = sigCanvas.clientWidth, h = sigCanvas.clientHeight;
+    const scale = Math.min(1 / saved.ratio, (w - 16) / img.width, (h - 16) / img.height);
+    sigCtx.drawImage(img, (w - img.width * scale) / 2, (h - img.height * scale) / 2, img.width * scale, img.height * scale);
+    hasInk = true;
+    reused = saved;
+    $('drawHint').textContent = hint;
+  };
+  img.src = saved.url;
+}
+
+// Turning the phone changes the pad's size, which would put new ink in the
+// wrong place. Resize the pad and put the drawing back.
+window.addEventListener('resize', () => {
+  if ($('sigModal').hidden || $('drawPane').hidden || sigCanvas.clientWidth === padWidth) return;
+  const hint = $('drawHint').textContent;
+  const drawn = hasInk && (reused || { url: trimmed(sigCanvas), ratio: padRatio });
+  sizeCanvas();
+  if (drawn) showDrawing(drawn, hint);
+});
 
 function initialsOf(name) {
   return name.split(/\s+/).filter(Boolean).map(w => w[0].toUpperCase()).join('').slice(0, 4);
@@ -186,19 +226,25 @@ function initialsOf(name) {
 
 function openSigModal(f) {
   $('sigModalTitle').textContent = f.type === 'initials' ? 'Add your initials' : 'Add your signature';
-  $('typedSig').value = f.type === 'initials' ? initialsOf(data.signer.name) : data.signer.name;
+  const prev = previous[f.type] || {};
+  $('typedSig').value = prev.typed || (f.type === 'initials' ? initialsOf(data.signer.name) : data.signer.name);
   updateTypedPreview();
   $('sigModal').hidden = false;
-  showTab('draw');
+  showTab(prev.tab || 'draw');
 }
 
 function showTab(which) {
   $('tabDraw').classList.toggle('active', which === 'draw');
   $('tabType').classList.toggle('active', which === 'type');
+  $('tabDraw').setAttribute('aria-selected', String(which === 'draw'));
+  $('tabType').setAttribute('aria-selected', String(which === 'type'));
   $('drawPane').hidden = which !== 'draw';
   $('typePane').hidden = which !== 'type';
-  if (which === 'draw') sizeCanvas();
-  else $('typedSig').focus();
+  if (which === 'draw') {
+    sizeCanvas();
+    const prev = previous[current.type];
+    if (prev && prev.drawn) showDrawing(prev.drawn);
+  } else $('typedSig').focus();
 }
 $('tabDraw').addEventListener('click', () => showTab('draw'));
 $('tabType').addEventListener('click', () => showTab('type'));
@@ -208,7 +254,9 @@ function pos(e) {
   return { x: e.clientX - r.left, y: e.clientY - r.top };
 }
 sigCanvas.addEventListener('pointerdown', e => {
-  drawing = true;
+  if (activePointer !== null || e.button !== 0) return;
+  activePointer = e.pointerId;
+  reused = null;
   last = pos(e);
   sigCanvas.setPointerCapture(e.pointerId);
   // A single tap still leaves a dot.
@@ -219,7 +267,7 @@ sigCanvas.addEventListener('pointerdown', e => {
   e.preventDefault();
 });
 sigCanvas.addEventListener('pointermove', e => {
-  if (!drawing) return;
+  if (e.pointerId !== activePointer) return;
   const p = pos(e);
   sigCtx.beginPath();
   sigCtx.moveTo(last.x, last.y);
@@ -229,7 +277,7 @@ sigCanvas.addEventListener('pointermove', e => {
   hasInk = true;
   e.preventDefault();
 });
-['pointerup', 'pointercancel'].forEach(ev => sigCanvas.addEventListener(ev, () => { drawing = false; }));
+['pointerup', 'pointercancel'].forEach(ev => sigCanvas.addEventListener(ev, e => { if (e.pointerId === activePointer) activePointer = null; }));
 
 const SIG_FONT = '"Segoe Script", "Brush Script MT", "Snell Roundhand", "URW Chancery L", cursive';
 function updateTypedPreview() {
@@ -274,6 +322,7 @@ $('sigClear').addEventListener('click', () => {
 $('sigCancel').addEventListener('click', () => { $('sigModal').hidden = true; });
 $('sigConfirm').addEventListener('click', () => {
   let url;
+  const prev = previous[current.type] || {};
   if (!$('typePane').hidden) {
     const name = $('typedSig').value.trim();
     if (!name) { toast('Type your name first', 'error'); return; }
@@ -287,9 +336,13 @@ $('sigConfirm').addEventListener('click', () => {
     ctx.textBaseline = 'middle';
     ctx.fillText(name, 20, 60);
     url = trimmed(c);
+    if (url) previous[current.type] = { ...prev, tab: 'type', typed: name };
   } else {
     if (!hasInk) { toast('Draw your signature first', 'error'); return; }
-    url = trimmed(sigCanvas);
+    // Unchanged: use the original rather than a scaled copy of it.
+    const drawn = reused || { url: trimmed(sigCanvas), ratio: padRatio };
+    url = drawn.url;
+    if (url) previous[current.type] = { ...prev, tab: 'draw', drawn };
   }
   if (!url) return;
   $('sigModal').hidden = true;
@@ -327,6 +380,7 @@ $('completeBtn').addEventListener('click', async () => {
       values: data.fields.map(f => ({ field_id: f.id, value: values[f.id] })),
       consent: $('consent').checked
     }, { redirectOn401: false });
+    submitted = true;
     $('panel').hidden = true;
     document.querySelectorAll('.field-box').forEach(b => { b.classList.add('locked'); b.replaceWith(b.cloneNode(true)); });
     banner('completed', result.completed
@@ -338,6 +392,11 @@ $('completeBtn').addEventListener('click', async () => {
     btn.disabled = false;
     btn.textContent = 'Finish signing';
   }
+});
+
+// Nothing is saved until "Finish signing", so warn before losing it.
+window.addEventListener('beforeunload', e => {
+  if (!submitted && Object.keys(values).length) e.preventDefault();
 });
 
 load();

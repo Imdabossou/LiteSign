@@ -4,6 +4,7 @@ import { renderPdf, placeBox } from './pdfview.js';
 const docId = new URLSearchParams(window.location.search).get('doc');
 let doc = null;
 let pages = [];
+let shownFile = null;
 let activeSignerId = null;
 let placeType = null;
 
@@ -57,13 +58,17 @@ async function load() {
   renderSigners();
   renderActions();
   if (!isDraft()) loadAudit();
-  if (pages.length === 0) {
+  // Keep the "click to place" hint in step if the active signer was removed.
+  if (placeType) setPlacing(isDraft() && activeSignerId ? placeType : null);
+  // Once complete, show the real signed PDF instead of field placeholders.
+  const which = doc.status === 'completed' ? 'download' : 'file';
+  if (shownFile !== which) {
+    shownFile = which; // set first, so an edit while it loads doesn't load it again
     try {
-      // Once complete, show the real signed PDF instead of field placeholders.
-      const which = doc.status === 'completed' ? 'download' : 'file';
       pages = await renderPdf($('canvasWrap'), `/api/documents/${encodeURIComponent(docId)}/${which}`);
       pages.forEach(p => p.addEventListener('click', onPageClick));
     } catch (e) {
+      shownFile = null;
       $('canvasWrap').innerHTML = `<div class="empty">Could not display this PDF: ${escapeHtml(e.message)}</div>`;
       return;
     }
@@ -286,7 +291,8 @@ $('signerList').addEventListener('click', async e => {
       await api('DELETE', `/api/signers/${encodeURIComponent(s.id)}`);
       await load();
     } else if (copy) {
-      await copyText(copy.dataset.copy);
+      // Absolute even if the server has no BASE_URL.
+      await copyText(new URL(copy.dataset.copy, window.location.href).href);
     } else if (resend) {
       resend.disabled = true;
       await api('POST', `/api/signers/${encodeURIComponent(resend.dataset.resend)}/resend`, {});

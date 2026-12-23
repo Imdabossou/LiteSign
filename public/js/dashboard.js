@@ -53,7 +53,10 @@ document.getElementById('filters').addEventListener('click', e => {
   const chip = e.target.closest('[data-filter]');
   if (!chip) return;
   filter = chip.dataset.filter;
-  document.querySelectorAll('#filters .chip').forEach(c => c.classList.toggle('active', c === chip));
+  document.querySelectorAll('#filters .chip').forEach(c => {
+    c.classList.toggle('active', c === chip);
+    c.setAttribute('aria-pressed', String(c === chip));
+  });
   render();
 });
 

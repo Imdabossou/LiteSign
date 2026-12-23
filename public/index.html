@@ -32,11 +32,12 @@
     <section class="card">
       <div class="card-head">
         <h2>Documents</h2>
-        <div class="filters" id="filters" role="tablist">
-          <button class="chip active" data-filter="all">All</button>
-          <button class="chip" data-filter="draft">Drafts</button>
-          <button class="chip" data-filter="pending">Out for signing</button>
-          <button class="chip" data-filter="completed">Completed</button>
+        <div class="filters" id="filters" role="group" aria-label="Filter documents">
+          <button class="chip active" data-filter="all" aria-pressed="true">All</button>
+          <button class="chip" data-filter="draft" aria-pressed="false">Drafts</button>
+          <button class="chip" data-filter="pending" aria-pressed="false">Out for signing</button>
+          <button class="chip" data-filter="completed" aria-pressed="false">Completed</button>
+          <button class="chip" data-filter="voided" aria-pressed="false">Cancelled</button>
         </div>
       </div>
       <div id="docList"><div class="empty">Loading…</div></div>

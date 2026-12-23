@@ -12,7 +12,7 @@ const { checkAdminPassword, passwordMatches, sessionMiddleware, markLoggedIn, is
 const mailer = require('./mailer');
 const { cleanPng } = require('./png');
 const { buildSignedPdf } = require('./stamp');
-const { isBlank } = require('./text');
+const { isBlank, fontGaps } = require('./text');
 
 checkAdminPassword();
 
@@ -77,6 +77,13 @@ const loginLimiter = rateLimit({
 // Public signer endpoints are internet-facing and unauthenticated by design
 // (the token *is* the credential), so rate-limit them against brute forcing
 // or scraping the token space.
+const textCheckLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 300,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Try again later.' }
+});
 const publicSignLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 120,
@@ -116,6 +123,19 @@ function logAudit(documentId, event, detail, ip) {
   db.prepare(`INSERT INTO audit_log (document_id, event, detail, ip, created_at)
     SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM documents WHERE id = ?)`)
     .run(documentId, event, detail || null, ip || null, now(), documentId);
+}
+
+// What to tell people about text no proper font is installed for, or null.
+function fontWarning(texts) {
+  const { basic, missing } = fontGaps(texts.join('\n'));
+  const quote = parts => {
+    const shown = parts.slice(0, 3).map(p => `“${[...p].slice(0, 20).join('')}${[...p].length > 20 ? '…' : ''}”`).join(', ');
+    return parts.length > 3 ? `${shown} and more` : shown;
+  };
+  return [
+    basic.length && `No matching font is installed for ${quote(basic)}. The signed PDF will show it in a basic default font.`,
+    missing.length && `No font is installed for ${quote(missing)}. The signed PDF will show “?” instead.`
+  ].filter(Boolean).join(' ') || null;
 }
 
 const getDoc = id => db.prepare('SELECT * FROM documents WHERE id = ?').get(id);
@@ -216,7 +236,7 @@ app.get('/api/documents/:id', requireAuth, (req, res) => {
   const doc = loadDoc(req);
   const signers = getSigners(doc.id).map(s => ({ ...s, url: signUrl(s.token) }));
   const fields = getFields(doc.id).map(({ value, ...f }) => ({ ...f, filled: value != null }));
-  res.json({ ...doc, signers, fields, smtpConfigured: mailer.isConfigured() });
+  res.json({ ...doc, signers, fields, smtpConfigured: mailer.isConfigured(), fontWarning: fontWarning([doc.title, ...signers.map(s => s.name)]) });
 });
 
 app.delete('/api/documents/:id', requireAuth, (req, res) => {
@@ -404,10 +424,7 @@ app.post('/api/signers/:id/resend', requireAuth, async (req, res) => {
 });
 
 // ---------- Public signer routes (token-based) ----------
-const signRouter = express.Router({ mergeParams: true });
-app.use('/api/sign/:token', publicSignLimiter, signRouter);
-
-signRouter.use((req, res, next) => {
+function loadSigner(req, res, next) {
   const signer = db.prepare('SELECT * FROM signers WHERE token = ?').get(req.params.token);
   const doc = signer && getDoc(signer.document_id);
   // Links aren't live until the document is sent.
@@ -415,7 +432,15 @@ signRouter.use((req, res, next) => {
   req.signer = signer;
   req.doc = doc;
   next();
+}
+
+// Checked while typing, so it has its own limit and can't use up the one for signing.
+app.post('/api/sign/:token/check-text', textCheckLimiter, loadSigner, parseJson, (req, res) => {
+  res.json({ warning: fontWarning([str(req.body && req.body.text, 500)]) });
 });
+
+const signRouter = express.Router({ mergeParams: true });
+app.use('/api/sign/:token', publicSignLimiter, loadSigner, signRouter);
 
 signRouter.get('/', (req, res) => {
   const { signer, doc } = req;
@@ -527,6 +552,8 @@ async function completeDocument(documentId) {
   const srcBytes = fs.readFileSync(path.join(FILES_DIR, path.basename(doc.original_filename)));
   const finalBytes = Buffer.from(await buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }));
   const hash = sha256(finalBytes);
+  const typed = fields.filter(f => f.type === 'text' || f.type === 'date').map(f => f.value || '');
+  const fontNote = fontWarning([doc.title, ...signers.map(s => s.name), ...typed]);
 
   const outPath = path.join(FILES_DIR, `completed_${documentId}.pdf`);
   const tmpPath = `${outPath}.tmp`;
@@ -538,6 +565,7 @@ async function completeDocument(documentId) {
         .run(completedAt, hash, documentId);
       if (r.changes === 0) throw httpError(409, 'This document is no longer awaiting completion');
       logAudit(documentId, 'document_completed', `sha256:${hash}`, null);
+      if (fontNote) logAudit(documentId, 'font_missing', fontNote, null);
       fs.renameSync(tmpPath, outPath);
     })();
   } finally {

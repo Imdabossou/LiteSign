@@ -5,6 +5,9 @@ const zlib = require('node:zlib');
 const { PDFDocument, degrees } = require('pdf-lib');
 const { cleanPng } = require('../server/png');
 const { buildSignedPdf } = require('../server/stamp');
+const fontkit = require('@pdf-lib/fontkit');
+const { fallbackFiles, DEFAULT_FILES, fontFile } = require('../server/fonts');
+const { fontGaps } = require('../server/text');
 
 // 1x1 transparent PNG
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -96,9 +99,24 @@ test('text in many languages is stamped, with nothing lost', async () => {
   const text = (await (await pdf.getPage(1)).getTextContent()).items.map(i => i.str).join('').replace(/\s/g, '');
   for (const v of values) assert.ok(text.includes(v.replace(/\s/g, '')), v);
   const cert = (await (await pdf.getPage(2)).getTextContent()).items.map(i => i.str).join('');
-  assert.equal(text.split('?').length - 1, 2, 'only the two characters no font has');
+  assert.equal(text.split('?').length - 1, 1, 'only the character no font has');
+  assert.ok(text.includes('ᚠ'), 'drawn in the default font');
   assert.ok(cert.includes('契約書'), 'no gaps inside words');
   await pdf.loadingTask.destroy();
+});
+
+// fontkit loses glyphs from fonts whose glyph data isn't padded to even
+// lengths: the text is in the PDF but nothing shows.
+test('every bundled font can be embedded', () => {
+  for (const file of [...fallbackFiles(false), ...fallbackFiles(true), ...DEFAULT_FILES]) {
+    const { offsets } = fontkit.create(fontFile(file).bytes).loca;
+    assert.ok(offsets.length > 1 && offsets.every(o => o % 2 === 0), file);
+  }
+});
+
+test('text without a proper font is reported', () => {
+  assert.deepEqual(fontGaps('Łukasz 王小明 שלום สมชาย 🎉 👨‍👩‍👧'), { basic: [], missing: [] });
+  assert.deepEqual(fontGaps('Dan བཀྲ་ཤིས་, ᚠ བཀྲ་ཤིས་ 𒀀𒀁'), { basic: ['བཀྲ་ཤིས་', 'ᚠ'], missing: ['𒀀𒀁'] });
 });
 
 test('numbers and word order survive in right-to-left text', async () => {

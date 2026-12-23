@@ -170,15 +170,44 @@ function openTextModal(f) {
   $('textModalTitle').textContent = labelOf(f);
   input.type = f.type === 'date' ? 'date' : 'text';
   input.value = values[f.id] || (f.type === 'date' ? new Date().toLocaleDateString('en-CA') : '');
+  $('textWarning').textContent = '';
   openModal('textModal');
   input.focus();
+  checkText();
 }
+
+// Warn if the server has no proper font for what's typed. It's only advice,
+// so a failed check says nothing.
+let checkTimer;
+let checked = { text: '', warning: null };
+async function fontWarningFor(text) {
+  if (!/[^\u0000-\u024f]/.test(text)) return null; // Latin letters are always fine
+  if (checked.text === text) return checked.warning;
+  try {
+    const { warning } = await api('POST', `${base}/check-text`, { text }, { redirectOn401: false });
+    checked = { text, warning };
+    return warning;
+  } catch { return null; }
+}
+async function checkText() {
+  const text = $('textInput').value.trim();
+  const warning = await fontWarningFor(text);
+  if ($('textInput').value.trim() === text) $('textWarning').textContent = warning || '';
+}
+$('textInput').addEventListener('input', () => {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(checkText, 400);
+});
 $('textForm').addEventListener('submit', e => {
   e.preventDefault();
   const v = $('textInput').value.trim();
   if (!v) return;
+  clearTimeout(checkTimer);
+  const seen = $('textWarning').textContent;
   closeModals();
   setValue(current, v);
+  // Saved before the warning could appear in the dialog.
+  fontWarningFor(v).then(warning => { if (warning && warning !== seen) toast(warning, 'error'); });
 });
 $('textCancel').addEventListener('click', () => { closeModals(); });
 

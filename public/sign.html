@@ -69,7 +69,8 @@
   <div class="modal-overlay" id="textModal" hidden>
     <form class="modal" role="dialog" aria-modal="true" aria-labelledby="textModalTitle" id="textForm">
       <h3 id="textModalTitle">Enter text</h3>
-      <input id="textInput" aria-labelledby="textModalTitle" maxlength="500" required />
+      <input id="textInput" aria-labelledby="textModalTitle" maxlength="500" aria-describedby="textWarning" required />
+      <p class="hint font-warning" id="textWarning" role="status"></p>
       <div class="modal-actions">
         <span class="spacer"></span>
         <button class="btn secondary" type="button" id="textCancel">Cancel</button>

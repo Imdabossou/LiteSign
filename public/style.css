@@ -394,6 +394,8 @@ details.card[open] summary::after { content: '▾'; }
   .doc-actions { justify-content: flex-end; }
   .topbar-title { font-size: 14px; }
 }
+/* Room for the warning, so the buttons don't move when it appears. */
+.font-warning { min-height: 4.5em; line-height: 1.5; margin-top: 8px; color: var(--amber-text); overflow-wrap: anywhere; }
 .hint + .field-row { margin-top: 12px; }
 @media (max-width: 860px) {
   .sign-panel .consent { font-size: 13px; }

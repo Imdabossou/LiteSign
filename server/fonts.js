@@ -22,6 +22,8 @@ const SCRIPTS = ['Arabic', 'Hebrew', 'Thai', 'Devanagari', 'Bengali', 'Tamil', '
 const SHARED = ['NotoSans-Regular', ...SCRIPTS.map(s => `NotoSans${s}-Regular`), 'DroidSansFallbackFull', 'NotoEmoji-Regular']
   .map(f => path.join(OWN_FONTS, `${f}.ttf`));
 const fallbackFiles = bold => [path.join(PDFJS_FONTS, `LiberationSans-${bold ? 'Bold' : 'Regular'}.ttf`), ...SHARED];
+// A plain pixel font with nearly every character there is, for when no proper font has it.
+const DEFAULT_FILES = ['Unifont.ttf', 'UnifontUpper.ttf'].map(f => path.join(OWN_FONTS, f));
 
 const RTL = /[\p{sc=Arabic}\p{sc=Hebrew}]/u;
 const JOINERS = /[\u200c\u200d]/g; // affect how neighbouring letters join; nothing to see themselves
@@ -148,4 +150,4 @@ async function shapedFont(pdfDoc, file) {
   };
 }
 
-module.exports = { fallbackFiles, fontFile, covers, standardFont, shapedFont };
+module.exports = { fallbackFiles, DEFAULT_FILES, fontFile, covers, standardFont, shapedFont };

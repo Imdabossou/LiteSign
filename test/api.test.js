@@ -234,6 +234,26 @@ test('non-English file names survive as titles and download names', async () => 
   await res.arrayBuffer();
 });
 
+test('warns when no font is installed for some text', async () => {
+  const docId = (await uploadPdf(await makePdf(1))).data.id;
+  const doc = async () => (await api('GET', `/api/documents/${docId}`)).data;
+  assert.equal((await doc()).fontWarning, null);
+  const s = (await api('POST', `/api/documents/${docId}/signers`, { name: 'ᏣᎳᎩ' })).data.id;
+  assert.match((await doc()).fontWarning, /“ᏣᎳᎩ”.*default font/);
+  const f = (await api('POST', `/api/documents/${docId}/fields`, { signer_id: s, type: 'text', page: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.04 })).data.id;
+  await api('POST', `/api/documents/${docId}/send`, {});
+  const { token } = (await doc()).signers[0];
+  const check = (text, t = token) => api('POST', `/api/sign/${t}/check-text`, { text }, { auth: false });
+  assert.equal((await check('Zoë 王小明')).data.warning, null);
+  assert.match((await check('ok 𒀀')).data.warning, /“𒀀”.*“\?”/);
+  assert.equal((await check(42)).data.warning, null);
+  assert.equal((await check('x', 'nope')).status, 404);
+  const r = await api('POST', `/api/sign/${token}/submit`, { values: [{ field_id: f, value: 'བཀྲ་ཤིས' }], consent: true }, { auth: false });
+  assert.equal(r.data.completed, true);
+  const entry = (await api('GET', `/api/documents/${docId}/audit`)).data.find(a => a.event === 'font_missing');
+  assert.ok(entry.detail.includes('ᏣᎳᎩ') && entry.detail.includes('བཀྲ་ཤིས'));
+});
+
 test('sessions survive a logout/login cycle and logout works', async () => {
   assert.equal((await api('POST', '/api/logout')).status, 200);
   assert.equal((await api('GET', '/api/documents')).status, 401);

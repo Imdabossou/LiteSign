@@ -1,7 +1,7 @@
 // Text layout for stamped PDFs: choosing fonts, breaking lines, fitting boxes
 // and right-to-left order.
 const bidi = require('bidi-js')(); // the Unicode rules for mixing text directions
-const { fallbackFiles, fontFile, covers, standardFont, shapedFont } = require('./fonts');
+const { fallbackFiles, DEFAULT_FILES, fontFile, covers, standardFont, shapedFont } = require('./fonts');
 
 const LINE_HEIGHT = 1.15;
 
@@ -28,6 +28,24 @@ function tidy(value) {
     .trim();
 }
 
+const fileCovering = (files, text) => files.find(f => covers(fontFile(f).chars, text));
+
+// The parts of a text no proper font is installed for: `basic` parts are
+// stamped in the default font, `missing` ones as "?".
+function fontGaps(value) {
+  const gaps = { basic: new Set(), missing: new Set() };
+  let part = '';
+  let kind = null;
+  const flush = () => { if (kind) gaps[kind].add(part); part = ''; };
+  for (const ch of tidy(value)) {
+    const own = fileCovering(fallbackFiles(false), ch) ? null : fileCovering(DEFAULT_FILES, ch) ? 'basic' : 'missing';
+    if (own !== kind) { flush(); kind = own; }
+    if (own) part += ch;
+  }
+  flush();
+  return { basic: [...gaps.basic], missing: [...gaps.missing] };
+}
+
 function createTypesetter(pdfDoc) {
   const ready = new Map(); // fonts already embedded in this document
   const use = async (key, make) => {
@@ -39,11 +57,11 @@ function createTypesetter(pdfDoc) {
   // `helvetica` is the already embedded standard font to prefer.
   return async function typeset(value, helvetica, bold = false) {
     const standard = await use(helvetica, () => standardFont(helvetica));
+    const embed = file => (file ? use(file, () => shapedFont(pdfDoc, file)) : null);
     // The first font with every character, or null.
     const pick = async text => {
       if (standard.covers(text)) return standard;
-      const file = fallbackFiles(bold).find(f => covers(fontFile(f).chars, text));
-      return file ? use(file, () => shapedFont(pdfDoc, file)) : null;
+      return embed(fileCovering(fallbackFiles(bold), text));
     };
 
     const text = tidy(value);
@@ -56,12 +74,8 @@ function createTypesetter(pdfDoc) {
       else {
         for (const ch of chunk) {
           let out = ch;
-          let f = await pick(ch);
-          if (!f) {
-            out = ch.normalize('NFKD').replace(/\p{M}/gu, '') || '?';
-            f = await pick(out);
-            if (!f) { out = '?'; f = standard; }
-          }
+          let f = await pick(ch) || await embed(fileCovering(DEFAULT_FILES, ch));
+          if (!f) { out = '?'; f = standard; }
           const last = runs[runs.length - 1];
           if (last && last.font === f) last.text += out;
           else runs.push({ text: out, font: f });
@@ -205,4 +219,4 @@ function startsRtl(words) {
 // Whether anything would be visible: a value of only invisible characters isn't an answer.
 const isBlank = value => tidy(value).replace(/[\u200c\u200d\s]/g, '') === '';
 
-module.exports = { createTypesetter, wrap, fit, drawLine, startsRtl, isBlank, LINE_HEIGHT };
+module.exports = { createTypesetter, wrap, fit, drawLine, startsRtl, isBlank, fontGaps, LINE_HEIGHT };

@@ -82,11 +82,13 @@ test('fields land where they were placed, on any page', async () => {
 test('text in many languages is stamped, with nothing lost', async () => {
   const src = await PDFDocument.create();
   src.addPage([600, 800]);
-  const values = ['Nguyễn Văn Ạnh', '王小明、山田太郎 김철수', 'Θανάσης Иван', 'สมชาย ใจดี', 'שלום', 'Team 🎉 ok'];
-  const awkward = ['محمد عبد الله ACME أحمد', 'अमित शर्मा क्षत्रिय', '\ud800 ᚠ', '👨‍👩‍👧', '\u0301', 'क्'.repeat(200), 'ลำ้'.repeat(80)];
+  const values = ['Nguyễn Văn Ạnh', '王小明、山田太郎 김철수', 'Θανάσης Иван', 'สมชาย ใจดี', 'שלום', 'Team 🎉 ok',
+    'ՀԱՅԿ', 'გიორგი', 'አበበ', 'ລາວ'];
+  const complex = ['রবীন্দ্রনাথ ঠাকুর', 'தமிழ்ச்செல்வி', 'శ్రీనివాస్', 'ಕೃಷ್ಣ', 'കൃഷ്ണൻ', 'કૃષ્ણ', 'ਗੁਰਪ੍ਰੀਤ', 'ଶ୍ରୀ', 'ශ්‍රී ලංකා', 'សុខា', 'မြန်မာ'];
+  const awkward = [...complex, 'محمد عبد الله ACME أحمد', 'अमित शर्मा क्षत्रिय', '\ud800 ᚠ', '👨‍👩‍👧', '\u0301', 'क्'.repeat(200), 'ลำ้'.repeat(80)];
   const bytes = await buildSignedPdf({
     srcBytes: await src.save(), completedAt: '2026-01-01T00:00:00.000Z',
-    fields: [...values, ...awkward].map((value, i) => ({ type: 'text', page: 0, x: 0.1, y: 0.02 + i * 0.07, width: 0.6, height: 0.05, value })),
+    fields: [...values, ...awkward].map((value, i) => ({ type: 'text', page: 0, x: 0.1, y: 0.02 + i * 0.03, width: 0.6, height: 0.028, value })),
     doc: { id: 'x', title: '契約書 – العقد' }, signers: [...values, ...awkward].map(name => ({ name }))
   });
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -94,6 +96,7 @@ test('text in many languages is stamped, with nothing lost', async () => {
   const text = (await (await pdf.getPage(1)).getTextContent()).items.map(i => i.str).join('').replace(/\s/g, '');
   for (const v of values) assert.ok(text.includes(v.replace(/\s/g, '')), v);
   const cert = (await (await pdf.getPage(2)).getTextContent()).items.map(i => i.str).join('');
+  assert.equal(text.split('?').length - 1, 2, 'only the two characters no font has');
   assert.ok(cert.includes('契約書'), 'no gaps inside words');
   await pdf.loadingTask.destroy();
 });
@@ -122,10 +125,25 @@ test('numbers and word order survive in right-to-left text', async () => {
     lines.set(y, [...(lines.get(y) || []), { x: at[4], text }]);
   });
   const painted = [...lines.entries()].sort((a, b) => b[0] - a[0])
-    .map(([, runs]) => runs.sort((a, b) => a.x - b.x).map(r => r.text).join(' '));
+    .map(([, runs]) => runs.sort((a, b) => a.x - b.x).map(r => r.text).join('').replace(/\s/g, ''));
   const flip = s => [...s].reverse().join('');
-  assert.equal(painted[0], `12 ${flip('שקד')}`);
-  assert.equal(painted[1], `٠١٢٣ ${flip('רחוב')}`);
-  assert.equal(painted[2].replace(/ +/g, ' '), `Address: ${flip('חיפה')} 34 ${flip('הרצל')}`);
+  assert.equal(painted[0], `12${flip('שקד')}`);
+  assert.equal(painted[1], `٠١٢٣${flip('רחוב')}`);
+  assert.equal(painted[2], `Address:${flip('חיפה')}34${flip('הרצל')}`);
   await pdf.loadingTask.destroy();
+});
+
+test('scripts that stack and reorder letters are shaped like a browser does', async () => {
+  const { shapedFont, fallbackFiles } = require('../server/fonts');
+  const pdfDoc = await PDFDocument.create();
+  pdfDoc.registerFontkit(require('@pdf-lib/fontkit'));
+  const font = name => shapedFont(pdfDoc, fallbackFiles(false).find(f => f.includes(name)));
+  const width = async (name, text) => (await font(name)).width(text);
+  // Conjuncts and stacked vowels take less room than their letters side by side.
+  for (const [name, joined, apart] of [
+    ['Bengali', 'ন্দ্র', ['ন', 'দ', 'র']], ['Myanmar', 'နို', ['န', 'န']], ['Lao', 'ສີ', ['ສ', 'ສ']], ['Sinhala', 'ශ්‍රී', ['ශ', 'ර']]
+  ]) {
+    const sum = (await Promise.all(apart.map(a => width(name, a)))).reduce((a, b) => a + b);
+    assert.ok(await width(name, joined) < sum, name);
+  }
 });

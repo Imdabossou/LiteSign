@@ -26,7 +26,8 @@ Self-hosted PDF e-signing. Node.js 22 + Express 5 + better-sqlite3 + pdf-lib, on
 - `TRUST_PROXY` must match the number of proxies in front, or signer IPs in the audit trail and certificate will be wrong.
 - Field positions are fractions of the page as displayed (cropped and rotated). Anything drawn into the PDF must go through `visiblePage()` in `server/stamp.js`.
 - Whatever a signer can submit must be stampable: a value that makes `buildSignedPdf` throw leaves the document stuck.
-- `server/text.js` reads Liberation Sans from `pdfjs-dist/standard_fonts`; the Dockerfile must keep that folder.
+- fontkit's own text layout crashes on some letter combinations and garbles several scripts. `server/fonts.js` replaces it with HarfBuzz; never call `drawText` with a non-standard font. After changing text code, compare a sample in each script with a browser.
+- `server/fonts.js` reads Liberation Sans from `pdfjs-dist/standard_fonts`; the Dockerfile must keep that folder.
 
 ## Left for later on purpose
 

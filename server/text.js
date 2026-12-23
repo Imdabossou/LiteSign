@@ -1,44 +1,21 @@
-// Text layout for stamped PDFs. PDF viewers' built-in Helvetica only covers
-// Western European letters, so other text uses the fonts in ./fonts. They are
-// embedded only when needed, cut down to the characters used.
-const fs = require('fs');
-const path = require('path');
-require('regenerator-runtime/runtime'); // fontkit needs it for Hindi and similar scripts, but doesn't load it
-const fontkit = require('@pdf-lib/fontkit');
+// Text layout for stamped PDFs: choosing fonts, breaking lines, fitting boxes
+// and right-to-left order.
+const { fallbackFiles, fontFile, covers, standardFont, shapedFont, RTL } = require('./fonts');
 
-const PDFJS_FONTS = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts');
-const OWN_FONTS = path.join(__dirname, 'fonts');
 const LINE_HEIGHT = 1.15;
-
-// In order of preference. Liberation Sans matches Helvetica exactly.
-const SHARED = ['NotoSans-Regular', 'NotoSansArabic-Regular', 'NotoSansHebrew-Regular', 'NotoSansThai-Regular',
-  'NotoSansDevanagari-Regular', 'DroidSansFallbackFull', 'NotoEmoji-Regular'].map(f => path.join(OWN_FONTS, `${f}.ttf`));
-const fallbacks = bold => [path.join(PDFJS_FONTS, `LiberationSans-${bold ? 'Bold' : 'Regular'}.ttf`), ...SHARED];
 
 // Scripts written without spaces, where a line may end after any character.
 const BREAK_ANYWHERE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\u3000-\u303f\uff00-\uffef]/u;
 // Closing punctuation that shouldn't start a line.
 const STAYS_WITH_PREVIOUS = /[、。，．）］｝」』】〉》！？：；ー々]/u;
-// (Numbers read left to right even in Arabic.)
-const RTL = /(?!\p{N})[\p{sc=Arabic}\p{sc=Hebrew}]/u;
 const LTR = /[\p{L}\p{N}]/u;
 
-// Which characters each font file has, read once.
-const loaded = new Map();
-function fontFile(file) {
-  if (!loaded.has(file)) {
-    const bytes = fs.readFileSync(file);
-    loaded.set(file, { bytes, chars: new Set(fontkit.create(bytes).characterSet) });
-  }
-  return loaded.get(file);
-}
+// Written without spaces between words, so finding a place to break takes a dictionary.
+const UNSPACED = /[\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
+const wordFinder = new Intl.Segmenter('th', { granularity: 'word' });
 
-const ARABIC_DIGITS = /[\u0660-\u0669\u06f0-\u06f9]/;
-const THAI = /\p{sc=Thai}/u;
-const thaiWords = new Intl.Segmenter('th', { granularity: 'word' });
-
-// Cut a stretch of text without spaces where it changes direction (the font
-// engine would print the 12 in "שקד12" backwards) and between Thai words.
+// Cut a stretch of text without spaces where it changes direction (the 12
+// in "שקד12" reads left to right) and between words in scripts like Thai.
 function pieces(chunk) {
   const out = [];
   let direction = null;
@@ -48,44 +25,34 @@ function pieces(chunk) {
     else out[out.length - 1] += ch;
     if (own) direction = own;
   }
-  return out
-    // The font engine also prints numbers in Arabic digits backwards. Cancel that out.
-    .map(p => (ARABIC_DIGITS.test(p) && !/\p{L}/u.test(p) ? [...p].reverse().join('') : p))
-    .flatMap(p => (THAI.test(p) ? [...thaiWords.segment(p)].map(s => s.segment) : [p]));
+  return out.flatMap(p => (UNSPACED.test(p) ? [...wordFinder.segment(p)].map(s => s.segment) : [p]));
 }
 
 function tidy(value) {
   return String(value == null ? '' : value).normalize('NFC')
     .replace(/[\s\p{Cc}]+/gu, ' ')
-    // Invisible characters and emoji variations that have no glyph of their own.
-    .replace(/[\p{Cf}\ufe00-\ufe0f\u{1f3fb}-\u{1f3ff}]/gu, '')
+    // Invisible characters (except those that affect how letters join) and
+    // emoji variations that have no glyph of their own.
+    .replace(/(?![\u200c\u200d])[\p{Cf}\ufe00-\ufe0f\u{1f3fb}-\u{1f3ff}]/gu, '')
     .trim();
 }
 
 function createTypesetter(pdfDoc) {
-  const embedded = new Map();
-  const embed = async file => {
-    if (!embedded.has(file)) embedded.set(file, await pdfDoc.embedFont(fontFile(file).bytes, { subset: true }));
-    return embedded.get(file);
+  const ready = new Map(); // fonts already embedded in this document
+  const use = async (key, make) => {
+    if (!ready.has(key)) ready.set(key, await make());
+    return ready.get(key);
   };
 
   // Turn a value into words, each a list of { text, font } runs.
-  // `standard` is the already embedded Helvetica to prefer.
-  return async function typeset(value, standard, bold = false) {
-    const basic = new Set(standard.getCharacterSet());
-    const files = fallbacks(bold);
-    const has = (chars, text) => [...text].every(ch => ch === ' ' || chars.has(ch.codePointAt(0)));
-    // The first font with every character, or null. Reads files only as far as needed.
+  // `helvetica` is the already embedded standard font to prefer.
+  return async function typeset(value, helvetica, bold = false) {
+    const standard = await use(helvetica, () => standardFont(helvetica));
+    // The first font with every character, or null.
     const pick = async text => {
-      if (has(basic, text)) return standard;
-      for (const file of files) {
-        if (!has(fontFile(file).chars, text)) continue;
-        const font = await embed(file);
-        // Shaping unusual letter combinations can fail. That must never stop a
-        // document from completing, so try it now and move on if it does.
-        try { font.encodeText(text); return font; } catch { /* next font */ }
-      }
-      return null;
+      if (standard.covers(text)) return standard;
+      const file = fallbackFiles(bold).find(f => covers(fontFile(f).chars, text));
+      return file ? use(file, () => shapedFont(pdfDoc, file)) : null;
     };
 
     const text = tidy(value);
@@ -138,28 +105,21 @@ function createTypesetter(pdfDoc) {
 
 // Widths scale with size, so measure each run once.
 function runWidth(run, size) {
-  if (run.unitWidth === undefined) run.unitWidth = run.font.widthOfTextAtSize(run.text, 1);
+  if (run.unitWidth === undefined) run.unitWidth = run.font.width(run.text);
   return run.unitWidth * size;
 }
 const wordWidth = (word, size) => word.runs.reduce((sum, r) => sum + runWidth(r, size), 0);
-// (Capped: the emoji font's space is as wide as an emoji.)
-const MAX_GAP = 0.3;
-const gaps = new WeakMap();
-function gapWidth(font, size) {
-  if (!gaps.has(font)) gaps.set(font, font.widthOfTextAtSize(' ', 1));
-  return Math.min(gaps.get(font), MAX_GAP) * size;
-}
-const hasNormalSpace = font => gapWidth(font, 1) < MAX_GAP;
-const spaceWidth = (word, size) => (word.space ? gapWidth(word.runs[0].font, size) : 0);
+const spaceWidth = (word, size) => (word.space ? word.runs[0].font.space * size : 0);
 
 // A word cut into whole letters (with their accents and vowel signs), kept so
 // trying the next size doesn't measure them all again.
 const segmenter = new Intl.Segmenter();
 function lettersOf(word) {
   if (!word.letters) {
-    word.letters = word.runs.flatMap(run => [...segmenter.segment(run.text)]
+    const letters = word.runs.flatMap(run => [...segmenter.segment(run.text)]
       .map(({ segment }) => ({ runs: [{ text: segment, font: run.font }], space: false })));
-    word.letters[0].space = word.space;
+    letters[0].space = word.space;
+    word.letters = letters;
   }
   return word.letters;
 }
@@ -213,8 +173,7 @@ function reverseStretches(items, test) {
   return [...out, ...stretch];
 }
 
-// Left-to-right order for drawing. (Letters within an Arabic or Hebrew word
-// are already ordered by the font engine.)
+// Left-to-right order for drawing. (HarfBuzz orders the letters within a word.)
 function visualOrder(line, baseRtl) {
   if (!line.some(isRtl)) return line;
   // A number or punctuation between two right-to-left words belongs with them.
@@ -237,21 +196,22 @@ function visualOrder(line, baseRtl) {
 }
 
 // Draw one line. at(x) gives the position options for a point along it.
-function drawLine(page, line, size, baseRtl, at, options) {
+function drawLine(page, line, size, baseRtl, at, color) {
   const segments = []; // neighbouring words in one font become one string
   for (const [i, word] of visualOrder(line, baseRtl).entries()) {
     const rtl = isRtl(word);
     word.runs.forEach((run, j) => {
       const gap = i > 0 && j === 0 && word.space;
       const last = segments[segments.length - 1];
-      if (last && last.font === run.font && !rtl && !last.rtl && (!gap || hasNormalSpace(run.font))) last.text += (gap ? ' ' : '') + run.text;
+      if (last && last.font === run.font && !rtl && !last.rtl && (!gap || run.font.joins)) last.text += (gap ? ' ' : '') + run.text;
       else segments.push({ text: run.text, font: run.font, rtl, gap });
     });
   }
   let x = 0;
   for (const s of segments) {
-    if (s.gap) x += gapWidth(s.font, size);
-    page.drawText(s.text, { ...options, ...at(x), size, font: s.font });
+    if (s.gap) x += s.font.space * size;
+    const start = x;
+    s.font.draw(page, s.text, { size, color, at: along => at(start + along) });
     x += runWidth(s, size);
   }
 }
@@ -263,6 +223,6 @@ function startsRtl(words) {
 }
 
 // Whether anything would be visible: a value of only invisible characters isn't an answer.
-const isBlank = value => tidy(value) === '';
+const isBlank = value => tidy(value).replace(/[\u200c\u200d\s]/g, '') === '';
 
 module.exports = { createTypesetter, wrap, fit, drawLine, startsRtl, isBlank, LINE_HEIGHT };

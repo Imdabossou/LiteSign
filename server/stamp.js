@@ -72,7 +72,7 @@ async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
       const step = size * LINE_HEIGHT;
       const top = boxY + (boxHeight + (lines.length - 1) * step - size) / 2 + size * 0.2;
       lines.forEach((l, i) => {
-        drawLine(page, l, size, startsRtl(words), x => view.at(boxX + 2 + x, top - i * step), { color: rgb(0.05, 0.05, 0.05) });
+        drawLine(page, l, size, startsRtl(words), x => view.at(boxX + 2 + x, top - i * step), rgb(0.05, 0.05, 0.05));
       });
     }
   }
@@ -90,7 +90,7 @@ async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
     for (const l of wrap(words, size, width - indent)) {
       if (y - size < margin) newPage();
       y -= size;
-      drawLine(page, l, size, startsRtl(words), x => ({ x: margin + indent + x, y }), { color });
+      drawLine(page, l, size, startsRtl(words), x => ({ x: margin + indent + x, y }), color);
       y -= gap;
     }
   };

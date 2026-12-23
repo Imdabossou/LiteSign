@@ -57,7 +57,7 @@ docker run -d \
 
 ![Signed signature page and the appended signature certificate](screenshots/certificate.png)
 
-Names and text can be in almost any language, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai and Hindi. The few characters LiteSign has no letters for are stamped as "?".
+Names and text can be in almost any language, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai, and the main languages of South and Southeast Asia, the Caucasus and Ethiopia. The few characters LiteSign has no letters for are stamped as "?".
 
 ## Putting it on the internet
 

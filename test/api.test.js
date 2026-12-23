@@ -259,7 +259,7 @@ test('explains a login that could not work', async () => {
   const login = headers => api('POST', '/api/login', { password: PASSWORD }, { auth: false, headers });
   const plain = await login({});
   assert.equal(plain.status, 400);
-  assert.match(plain.data.error, /https:\/\/sign\.example\.com/);
+  assert.ok(plain.data.error.startsWith('Log in at https://sign.example.com.'));
   assert.equal((await login({ 'x-forwarded-proto': 'https' })).status, 200);
 });
 

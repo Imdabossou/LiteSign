@@ -38,8 +38,10 @@ function sessionSecret() {
 }
 
 // Ties each session to the password it was opened with, so changing
-// ADMIN_PASSWORD logs out everyone who used the old one.
-const passwordTag = crypto.createHmac('sha256', sessionSecret()).update(`admin:${config.ADMIN_PASSWORD}`).digest('hex');
+// ADMIN_PASSWORD logs out everyone who used the old one. The tag is stored in
+// the database, so it's made with scrypt: a stolen copy of the file mustn't
+// make the password quick to guess.
+const passwordTag = crypto.scryptSync(config.ADMIN_PASSWORD, `session-tag:${sessionSecret()}`, 32).toString('hex');
 function markLoggedIn(sess) { sess.auth = passwordTag; }
 function isLoggedIn(req) { return !!req.session && req.session.auth === passwordTag; }
 

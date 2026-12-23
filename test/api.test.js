@@ -254,6 +254,65 @@ test('warns when no font is installed for some text', async () => {
   assert.ok(entry.detail.includes('ᏣᎳᎩ') && entry.detail.includes('བཀྲ་ཤིས'));
 });
 
+test('fonts can be added, chosen and removed', async () => {
+  const add = (bytes, name) => {
+    const fd = new FormData();
+    fd.append('file', new Blob([bytes]), name);
+    return api('POST', '/api/fonts', fd);
+  };
+  const fontsDir = path.join(dataDir, 'fonts');
+  const thaiBytes = fs.readFileSync(path.join(__dirname, '..', 'server', 'fonts', 'NotoSansThai-Regular.ttf'));
+  assert.equal((await api('GET', '/api/fonts', undefined, { auth: false })).status, 401);
+  assert.equal((await add(Buffer.from('not a font'), 'x.ttf')).status, 400);
+  assert.equal((await add(thaiBytes.subarray(0, 9000), 'cut.ttf')).status, 400);
+  assert.deepEqual(fs.readdirSync(fontsDir), [], 'rejected files are not kept');
+
+  const docId = (await uploadPdf(await makePdf(1), 'สมชาย')).data.id;
+  const warning = async () => (await api('GET', `/api/documents/${docId}`)).data.fontWarning;
+  assert.equal(await warning(), null);
+  const { builtIn } = (await api('GET', '/api/fonts')).data;
+  const set = (id, body) => api('PATCH', `/api/fonts/${id}`, body);
+  const thai = builtIn.find(f => f.name.includes('Thai')).id;
+  assert.equal((await set(thai, { on: false })).status, 200);
+  assert.match(await warning(), /default font/);
+
+  const { id } = (await add(thaiBytes, 'thai.ttf')).data;
+  const [font] = (await api('GET', '/api/fonts')).data.added;
+  assert.deepEqual([font.id, font.name, font.mode, font.available], [id, 'Noto Sans Thai', 'off', true]);
+  assert.match(await warning(), /default font/, 'adding a font changes nothing by itself');
+  assert.equal((await set(id, { mode: 'nonsense' })).status, 400);
+  assert.equal((await set('nope', { mode: 'gaps' })).status, 400);
+  assert.equal((await set(id, { mode: 'gaps' })).status, 200);
+  assert.equal(await warning(), null);
+
+  const s = (await api('POST', `/api/documents/${docId}/signers`, { name: 'Dan' })).data.id;
+  const f = (await api('POST', `/api/documents/${docId}/fields`, { signer_id: s, type: 'text', page: 0, x: 0.1, y: 0.1, width: 0.2, height: 0.04 })).data.id;
+  await api('POST', `/api/documents/${docId}/send`, {});
+  const { token } = (await api('GET', `/api/documents/${docId}`)).data.signers[0];
+  const files = fs.readdirSync(fontsDir);
+  fs.rmSync(path.join(fontsDir, files[0]));
+  assert.match(await warning(), /default font/, 'a missing file is skipped');
+  assert.equal((await api('GET', '/api/fonts')).data.added[0].available, false);
+
+  // A font that turns out to be broken doesn't stop a document from completing.
+  const broken = (await add(thaiBytes, 'thai.ttf')).data.id;
+  const damaged = Buffer.from(thaiBytes);
+  damaged.writeUInt32BE(0x7fffffff, damaged.indexOf('glyf') + 8); // the letters' position in the file
+  fs.writeFileSync(path.join(fontsDir, fs.readdirSync(fontsDir)[0]), damaged);
+  await set(broken, { mode: 'preferred' });
+  const r = await api('POST', `/api/sign/${token}/submit`, { values: [{ field_id: f, value: 'สม' }], consent: true }, { auth: false });
+  assert.equal(r.data.completed, true);
+  const audit = (await api('GET', `/api/documents/${docId}/audit`)).data;
+  assert.match(audit.find(a => a.event === 'font_missing').detail, /added font didn't work.*default font/);
+  assert.equal((await api('DELETE', `/api/fonts/${broken}`)).status, 200);
+
+  assert.equal((await api('DELETE', `/api/fonts/${thai}`)).status, 404, 'built-in fonts stay');
+  assert.equal((await api('DELETE', `/api/fonts/${id}`)).status, 200);
+  assert.equal((await set(thai, { on: true })).status, 200);
+  assert.equal(await warning(), null);
+  assert.deepEqual((await api('GET', '/api/fonts')).data.added, []);
+});
+
 test('sessions survive a logout/login cycle and logout works', async () => {
   assert.equal((await api('POST', '/api/logout')).status, 200);
   assert.equal((await api('GET', '/api/documents')).status, 401);

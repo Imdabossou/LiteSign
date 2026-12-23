@@ -25,7 +25,7 @@ const AUDIT_LABELS = {
   signer_consented: 'Consent given',
   signer_signed: 'Signed by',
   document_completed: 'Completed',
-  font_missing: 'Font not installed',
+  font_missing: 'Fonts',
   completion_failed: 'Completion failed',
   completion_email_sent: 'Signed copy emailed to',
   completion_email_failed: 'Signed copy email failed',
@@ -89,7 +89,7 @@ function renderBanner() {
   } else if (doc.status === 'voided') {
     el.innerHTML = '<div class="status-banner danger">This document was cancelled. Its signing links no longer work.</div>';
   } else {
-    el.innerHTML = doc.fontWarning ? `<div class="status-banner pending">${escapeHtml(doc.fontWarning)}</div>` : '';
+    el.innerHTML = doc.fontWarning ? `<div class="status-banner pending">${escapeHtml(doc.fontWarning)} <a href="/fonts.html">Change fonts</a></div>` : '';
   }
 }
 

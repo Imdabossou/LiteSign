@@ -4,6 +4,7 @@ const fs = require('fs');
 const config = require('./config');
 
 fs.mkdirSync(config.FILES_DIR, { recursive: true });
+fs.mkdirSync(config.FONTS_DIR, { recursive: true });
 
 const db = new Database(path.join(config.DATA_DIR, 'litesign.sqlite'));
 db.pragma('journal_mode = WAL');
@@ -60,6 +61,16 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fonts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  characters INTEGER NOT NULL,
+  mode TEXT NOT NULL, -- off | gaps | preferred
+  added_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS sessions (

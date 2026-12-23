@@ -11,19 +11,38 @@ const fs = require('fs');
 const path = require('path');
 const fontkit = require('@pdf-lib/fontkit');
 const bidi = require('bidi-js')();
-const { pushGraphicsState, popGraphicsState, beginText, endText, setFontAndSize, setFillingRgbColor, setTextMatrix, showText, PDFHexString } = require('pdf-lib');
+const { PDFDocument, pushGraphicsState, popGraphicsState, beginText, endText, setFontAndSize, setFillingRgbColor, setTextMatrix, showText, PDFHexString } = require('pdf-lib');
 
 const PDFJS_FONTS = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts');
 const OWN_FONTS = path.join(__dirname, 'fonts');
 
-// In order of preference. Liberation Sans matches Helvetica exactly.
-const SCRIPTS = ['Arabic', 'Hebrew', 'Thai', 'Devanagari', 'Bengali', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Gujarati',
-  'Gurmukhi', 'Oriya', 'Sinhala', 'Khmer', 'Lao', 'Myanmar', 'Georgian', 'Armenian', 'Ethiopic'];
-const SHARED = ['NotoSans-Regular', ...SCRIPTS.map(s => `NotoSans${s}-Regular`), 'DroidSansFallbackFull', 'NotoEmoji-Regular']
-  .map(f => path.join(OWN_FONTS, `${f}.ttf`));
-const fallbackFiles = bold => [path.join(PDFJS_FONTS, `LiberationSans-${bold ? 'Bold' : 'Regular'}.ttf`), ...SHARED];
-// A plain pixel font with nearly every character there is, for when no proper font has it.
-const DEFAULT_FILES = ['Unifont.ttf', 'UnifontUpper.ttf'].map(f => path.join(OWN_FONTS, f));
+const own = (id, name) => ({ id, name, files: [path.join(OWN_FONTS, `${id}.ttf`)] });
+const noto = script => own(`NotoSans${script}-Regular`, `Noto Sans ${script}`);
+// In order of preference.
+const BUILT_IN = [
+  own('NotoSans-Regular', 'Noto Sans (Latin, Greek, Cyrillic)'),
+  ...['Arabic', 'Hebrew', 'Thai', 'Devanagari', 'Bengali', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Gujarati',
+    'Gurmukhi', 'Oriya', 'Sinhala', 'Khmer', 'Lao', 'Myanmar', 'Georgian', 'Armenian', 'Ethiopic'].map(noto),
+  own('DroidSansFallbackFull', 'Droid Sans Fallback (Chinese, Japanese, Korean)'),
+  own('NotoEmoji-Regular', 'Noto Emoji'),
+  // A plain pixel font with nearly every character there is, for when no proper font has it.
+  { id: 'Unifont', name: 'GNU Unifont (basic default font)', basic: true, files: ['Unifont.ttf', 'UnifontUpper.ttf'].map(f => path.join(OWN_FONTS, f)) }
+];
+// Liberation Sans matches Helvetica exactly and has more letters.
+const liberation = weight => path.join(PDFJS_FONTS, `LiberationSans-${weight}.ttf`);
+
+// Lists of font files, each in the order to try them. `preferred` come before
+// Helvetica and `gaps` after every built-in font; `off` holds built-in ids.
+function chooseFonts({ off = new Set(), preferred = [], gaps = [] } = {}) {
+  const on = BUILT_IN.filter(f => !off.has(f.id));
+  const shared = [...on.filter(f => !f.basic).flatMap(f => f.files), ...gaps];
+  return {
+    preferred,
+    regular: [liberation('Regular'), ...shared],
+    bold: [liberation('Bold'), ...shared],
+    basic: on.filter(f => f.basic).flatMap(f => f.files)
+  };
+}
 
 const RTL = /[\p{sc=Arabic}\p{sc=Hebrew}]/u;
 const JOINERS = /[\u200c\u200d]/g; // affect how neighbouring letters join; nothing to see themselves
@@ -39,6 +58,7 @@ function fontFile(file) {
   }
   return loaded.get(file);
 }
+const forgetFont = file => loaded.delete(file);
 const covers = (chars, text) => [...text.replace(JOINERS, '')].every(ch => ch === ' ' || chars.has(ch.codePointAt(0)));
 
 function standardFont(pdfFont) {
@@ -55,15 +75,64 @@ function standardFont(pdfFont) {
   };
 }
 
-async function shapedFont(pdfDoc, file) {
+// Work around faults in how fontkit writes the part of a font a PDF needs.
+function fixSubset(subset) {
+  // It works in the background, where an error would stop the whole server.
+  // Report it to pdf-lib instead, so saving the PDF fails.
+  const encode = subset.encode;
+  subset.encode = function (stream) {
+    try { encode.call(this, stream); } catch (e) { stream.emit('error', e); }
+  };
+  if (subset.cff) return fixCffSubset(subset);
+  // It halves the glyph positions in small fonts, which loses glyphs after one
+  // with an odd length: the text would be in the PDF but not show. Version 1
+  // stores them in full.
+  const add = subset._addGlyph;
+  subset._addGlyph = function (id) {
+    this.loca.version = 1;
+    return add.call(this, id);
+  };
+}
+
+// The same for fonts with PostScript outlines (most .otf files).
+function fixCffSubset(subset) {
+  // It writes this into a header field that must be 1 to 4, or strict PDF
+  // viewers refuse the font.
+  subset.cff = Object.create(subset.cff, { length: { value: 4 } });
+  // Big fonts are made of several parts with their own subroutines. It gives
+  // glyphs the part added last rather than their own.
+  subset.subsetFontdict = function (topDict) {
+    const { cff } = this;
+    const parts = new Map(); // number in the original font -> { index, subrs used }
+    const fds = this.glyphs.map(id => {
+      const fd = cff.fdForGlyph(id) ?? 0;
+      if (!parts.has(fd)) parts.set(fd, { index: parts.size, used: {} });
+      const part = parts.get(fd);
+      const glyph = this.font.getGlyph(id);
+      void glyph.path; // reading it finds the subroutines used
+      for (const subr of Object.keys(glyph._usedSubrs || {})) part.used[subr] = true;
+      return part.index;
+    });
+    topDict.FDSelect = { version: 0, fds };
+    topDict.FDArray = [...parts].map(([fd, { used }]) => {
+      const { FontName, ...dict } = cff.topDict.FDArray[fd];
+      if (dict.Private && dict.Private.Subrs) {
+        dict.Private = { ...dict.Private, Subrs: this.subsetSubrs(dict.Private.Subrs, used) };
+      }
+      return dict;
+    });
+  };
+}
+
+async function shapedFont(pdfDoc, file, source = fontFile(file)) {
   const hb = await import('harfbuzzjs');
-  const source = fontFile(file);
   if (!source.shaper) {
     const face = new hb.Face(new hb.Blob(source.bytes));
     source.shaper = { font: new hb.Font(face) };
   }
   const pdfFont = await pdfDoc.embedFont(source.bytes, { subset: true });
   const { embedder } = pdfFont;
+  fixSubset(embedder.subset);
   const kit = embedder.font;
   const em = kit.unitsPerEm;
 
@@ -150,4 +219,31 @@ async function shapedFont(pdfDoc, file) {
   };
 }
 
-module.exports = { fallbackFiles, DEFAULT_FILES, fontFile, covers, standardFont, shapedFont };
+// Check that an uploaded file is a font that works in a PDF, by using it.
+// Returns its name and number of characters, or throws an Error to show.
+async function checkFont(bytes) {
+  let kit;
+  try { kit = fontkit.create(bytes); } catch { /* not a font */ }
+  if (kit && kit.fonts) throw new Error('This is a collection of several fonts. Extract the one you want and add that.');
+  const magic = bytes.subarray(0, 4).toString('latin1');
+  if (!kit || !['\0\x01\0\0', 'true', 'OTTO'].includes(magic)) throw new Error('That file is not a TrueType (.ttf) or OpenType (.otf) font.');
+  const { noEmbedding, noSubsetting, bitmapOnly } = (kit['OS/2'] && kit['OS/2'].fsType) || {};
+  if (noEmbedding || noSubsetting || bitmapOnly) throw new Error('This font is marked as not allowed in PDFs by its maker.');
+  try {
+    const usable = kit.characterSet.filter(c => c > 32);
+    if (!usable.length) throw new Error('no characters');
+    const step = Math.ceil(usable.length / 200);
+    const sample = String.fromCodePoint(...usable.filter((c, i) => i % step === 0));
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.registerFontkit(fontkit);
+    const font = await shapedFont(pdfDoc, null, { bytes, chars: new Set(usable), shaper: null });
+    font.draw(pdfDoc.addPage(), sample, { size: 10, color: { red: 0, green: 0, blue: 0 }, rtl: false, at: x => ({ x, y: 10 }) });
+    await pdfDoc.save();
+    const name = [kit.familyName, kit.subfamilyName].filter(n => typeof n === 'string' && n && n !== 'Regular').join(' ');
+    return { name: name.slice(0, 200), characters: usable.length };
+  } catch {
+    throw new Error('This font can\'t be used in PDFs. If there is a TrueType (.ttf) version, try that.');
+  }
+}
+
+module.exports = { BUILT_IN, chooseFonts, checkFont, fontFile, forgetFont, covers, standardFont, shapedFont };

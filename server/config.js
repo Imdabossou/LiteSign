@@ -32,6 +32,7 @@ module.exports = {
   SESSION_SECRET: env.SESSION_SECRET || '',
   DATA_DIR,
   FILES_DIR: path.join(DATA_DIR, 'files'),
+  FONTS_DIR: path.join(DATA_DIR, 'fonts'),
   BASE_URL,
   BASE_HOST,
   SECURE_COOKIES: BASE_URL.startsWith('https://'),

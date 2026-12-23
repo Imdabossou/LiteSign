@@ -1,7 +1,7 @@
 // Text layout for stamped PDFs: choosing fonts, breaking lines, fitting boxes
 // and right-to-left order.
 const bidi = require('bidi-js')(); // the Unicode rules for mixing text directions
-const { fallbackFiles, DEFAULT_FILES, fontFile, covers, standardFont, shapedFont } = require('./fonts');
+const { chooseFonts, fontFile, covers, standardFont, shapedFont } = require('./fonts');
 
 const LINE_HEIGHT = 1.15;
 
@@ -32,13 +32,14 @@ const fileCovering = (files, text) => files.find(f => covers(fontFile(f).chars, 
 
 // The parts of a text no proper font is installed for: `basic` parts are
 // stamped in the default font, `missing` ones as "?".
-function fontGaps(value) {
+function fontGaps(value, fonts = chooseFonts()) {
+  const proper = [...fonts.preferred, ...fonts.regular];
   const gaps = { basic: new Set(), missing: new Set() };
   let part = '';
   let kind = null;
   const flush = () => { if (kind) gaps[kind].add(part); part = ''; };
   for (const ch of tidy(value)) {
-    const own = fileCovering(fallbackFiles(false), ch) ? null : fileCovering(DEFAULT_FILES, ch) ? 'basic' : 'missing';
+    const own = fileCovering(proper, ch) ? null : fileCovering(fonts.basic, ch) ? 'basic' : 'missing';
     if (own !== kind) { flush(); kind = own; }
     if (own) part += ch;
   }
@@ -46,7 +47,7 @@ function fontGaps(value) {
   return { basic: [...gaps.basic], missing: [...gaps.missing] };
 }
 
-function createTypesetter(pdfDoc) {
+function createTypesetter(pdfDoc, fonts = chooseFonts()) {
   const ready = new Map(); // fonts already embedded in this document
   const use = async (key, make) => {
     if (!ready.has(key)) ready.set(key, await make());
@@ -54,14 +55,15 @@ function createTypesetter(pdfDoc) {
   };
 
   // Turn a value into words, each a list of { text, font } runs.
-  // `helvetica` is the already embedded standard font to prefer.
+  // `helvetica` is the already embedded standard font to use.
   return async function typeset(value, helvetica, bold = false) {
     const standard = await use(helvetica, () => standardFont(helvetica));
     const embed = file => (file ? use(file, () => shapedFont(pdfDoc, file)) : null);
     // The first font with every character, or null.
     const pick = async text => {
-      if (standard.covers(text)) return standard;
-      return embed(fileCovering(fallbackFiles(bold), text));
+      const preferred = fileCovering(fonts.preferred, text);
+      if (!preferred && standard.covers(text)) return standard;
+      return embed(preferred || fileCovering(bold ? fonts.bold : fonts.regular, text));
     };
 
     const text = tidy(value);
@@ -74,7 +76,7 @@ function createTypesetter(pdfDoc) {
       else {
         for (const ch of chunk) {
           let out = ch;
-          let f = await pick(ch) || await embed(fileCovering(DEFAULT_FILES, ch));
+          let f = await pick(ch) || await embed(fileCovering(fonts.basic, ch));
           if (!f) { out = '?'; f = standard; }
           const last = runs[runs.length - 1];
           if (last && last.font === f) last.text += out;

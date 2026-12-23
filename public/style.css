@@ -128,7 +128,7 @@ h3 { font-size: 15px; }
 .brand span, .brand-lg span { color: var(--accent); }
 .brand-lg { font-size: 26px; margin-bottom: 18px; }
 .topbar-title { flex: 1; font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.topbar .btn { flex-shrink: 0; }
+.topbar .btn { flex-shrink: 0; line-height: 1.2; }
 .container { max-width: 980px; margin: 0 auto; padding: 24px; }
 .container.wide { max-width: 1400px; }
 .back-link { display: inline-block; margin-bottom: 12px; font-size: 14px; }
@@ -244,6 +244,21 @@ label { font-size: 13px; font-weight: 600; color: var(--muted); display: block; 
 .badge.completed { background: var(--green-soft); color: var(--green); }
 .badge.voided { background: var(--danger-soft); color: var(--danger); }
 .empty { text-align: center; color: var(--muted); padding: 40px 12px; }
+
+.font-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.hint + div > .font-row:first-child { margin-top: 8px; }
+.font-row:last-child { border-bottom: none; }
+.font-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.font-row select { width: 230px; font-size: 14px; }
+.font-row input[type=checkbox] { width: 18px; height: 18px; flex-shrink: 0; margin: 0; accent-color: var(--accent); }
+label.font-row { margin: 0; font-size: 14px; font-weight: 400; color: var(--text); cursor: pointer; }
+@media (max-width: 640px) {
+  .font-row { flex-wrap: wrap; }
+  label.font-row { flex-wrap: nowrap; }
+  .font-row .font-info { flex-basis: 100%; }
+  label.font-row .font-info { flex-basis: 0; }
+  .font-row select { flex: 1; font-size: 16px; }
+}
 
 .login-wrap { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; }
 .login-card { width: 360px; max-width: 100%; }

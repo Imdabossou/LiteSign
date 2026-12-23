@@ -57,7 +57,16 @@ docker run -d \
 
 ![Signed signature page and the appended signature certificate](screenshots/certificate.png)
 
-Names and text can be in almost any language, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai, and the main languages of South and Southeast Asia, the Caucasus and Ethiopia. The few characters LiteSign has no letters for are stamped as "?".
+Names and text can be in almost any language, including Chinese, Japanese, Korean, Arabic, Hebrew, Thai, and the main languages of South and Southeast Asia, the Caucasus and Ethiopia. Text in other scripts is stamped in a basic default font, and a few very rare characters as "?". Signers are warned while typing, and you are warned on the draft and in the audit trail.
+
+### Fonts
+
+**Fonts**, at the top of the dashboard, is where you add your own (`.ttf` or `.otf`, up to `MAX_UPLOAD_MB`) and choose which are used in signed PDFs. An added font does nothing until you pick one of these:
+
+- **Only for missing characters**: used for text the built-in fonts don't have, before the basic default font.
+- **Use before other fonts**: used for everything it has the characters for.
+
+You can also switch off built-in fonts, including the basic default one. Changes apply to documents completed from then on. If an added font turns out to be faulty, the document is completed with the built-in fonts and the audit trail says so. Drawn and typed signatures are images, so fonts don't affect them.
 
 ## Putting it on the internet
 
@@ -84,6 +93,7 @@ Everything lives in the `/app/data` volume:
 
 - `litesign.sqlite`: documents, signers, fields, audit trail and sessions
 - `files/`: the uploaded originals and the completed, signed PDFs
+- `fonts/`: fonts you added
 
 ```bash
 docker stop litesign

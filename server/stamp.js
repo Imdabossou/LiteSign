@@ -35,12 +35,12 @@ function fmtTime(iso) {
 
 // Stamp every field value into the original PDF and append a signature
 // certificate. Returns the finished PDF bytes.
-async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }) {
+async function buildSignedPdf({ srcBytes, doc, signers, fields, completedAt, fonts }) {
   const pdfDoc = await PDFDocument.load(srcBytes);
   pdfDoc.registerFontkit(fontkit);
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const typeset = createTypesetter(pdfDoc);
+  const typeset = createTypesetter(pdfDoc, fonts);
   const pages = pdfDoc.getPages();
   const images = new Map(); // the same signature is often used in several fields
 

@@ -13,7 +13,7 @@ Upload a PDF, drop signature fields on it, and send it to anyone to sign in thei
 - **Easy for signers**: no account or app, works on phones, draw or type a signature
 - **Track everything**: who has opened, who has signed, and a full audit trail
 - **A signed PDF with a certificate**: every value stamped in, plus names, times, IP addresses and file hashes
-- **Any language**: signed PDFs include the fonts they need, and you're warned if a rare script has to use the basic default font
+- **Any language**: signed PDFs include the fonts they need, and you're warned if a rare script has to use the basic default font. Add your own fonts and choose which are used
 - **Built for the internet**: rate limiting, strict security headers, and no third-party scripts
 - **Light and dark themes** that follow your device
 

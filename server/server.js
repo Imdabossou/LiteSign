@@ -13,6 +13,8 @@ const mailer = require('./mailer');
 const { cleanPng } = require('./png');
 const { buildSignedPdf } = require('./stamp');
 const { isBlank, fontGaps } = require('./text');
+const { checkFont } = require('./fonts');
+const fontstore = require('./fontstore');
 
 checkAdminPassword();
 
@@ -92,14 +94,16 @@ const publicSignLimiter = rateLimit({
   message: { error: 'Too many requests. Try again later.' }
 });
 
-const upload = multer({
+const uploadTo = (destination, extension) => multer({
   storage: multer.diskStorage({
-    destination: FILES_DIR,
-    filename: (req, file, cb) => cb(null, `${newId()}.pdf`)
+    destination,
+    filename: (req, file, cb) => cb(null, `${newId()}${extension}`)
   }),
   defParamCharset: 'utf8', // browsers send file names as UTF-8
   limits: { fileSize: config.MAX_UPLOAD_MB * 1024 * 1024, files: 1, fields: 5 }
 });
+const upload = uploadTo(FILES_DIR, '.pdf');
+const uploadFont = uploadTo(config.FONTS_DIR, '.font');
 
 function newId(bytes = 12) { return crypto.randomBytes(bytes).toString('base64url'); }
 function now() { return new Date().toISOString(); }
@@ -126,8 +130,8 @@ function logAudit(documentId, event, detail, ip) {
 }
 
 // What to tell people about text no proper font is installed for, or null.
-function fontWarning(texts) {
-  const { basic, missing } = fontGaps(texts.join('\n'));
+function fontWarning(texts, fonts = fontstore.currentFonts()) {
+  const { basic, missing } = fontGaps(texts.join('\n'), fonts);
   const quote = parts => {
     const shown = parts.slice(0, 3).map(p => `“${[...p].slice(0, 20).join('')}${[...p].length > 20 ? '…' : ''}”`).join(', ');
     return parts.length > 3 ? `${shown} and more` : shown;
@@ -286,6 +290,37 @@ app.post('/api/documents/:id/finalize', requireAuth, async (req, res) => {
   const remaining = db.prepare("SELECT COUNT(*) AS c FROM signers WHERE document_id = ? AND status != 'signed'").get(doc.id).c;
   if (remaining > 0) throw httpError(409, 'Not everyone has signed yet');
   await finalizeDocument(doc.id);
+  res.json({ ok: true });
+});
+
+// ---------- Fonts (admin) ----------
+app.get('/api/fonts', requireAuth, (req, res) => {
+  res.json(fontstore.listFonts());
+});
+
+app.post('/api/fonts', requireAuth, uploadFont.single('file'), async (req, res) => {
+  if (!req.file) throw httpError(400, 'No file uploaded');
+  try {
+    const { name, characters } = await checkFont(fs.readFileSync(req.file.path)).catch(e => { throw httpError(400, e.message); });
+    const id = newId();
+    fontstore.addFont({
+      id, characters, name: name || str(req.file.originalname, 200) || 'Unnamed font',
+      filename: req.file.filename, size: req.file.size, addedAt: now()
+    });
+    res.json({ id });
+  } catch (e) {
+    fs.rmSync(req.file.path, { force: true });
+    throw e;
+  }
+});
+
+app.patch('/api/fonts/:id', requireAuth, (req, res) => {
+  if (!fontstore.setFont(req.params.id, req.body || {})) throw httpError(400, 'That font or setting doesn\'t exist');
+  res.json({ ok: true });
+});
+
+app.delete('/api/fonts/:id', requireAuth, (req, res) => {
+  if (!fontstore.removeFont(req.params.id)) throw httpError(404, 'Not found');
   res.json({ ok: true });
 });
 
@@ -550,10 +585,21 @@ async function completeDocument(documentId) {
   const completedAt = now();
 
   const srcBytes = fs.readFileSync(path.join(FILES_DIR, path.basename(doc.original_filename)));
-  const finalBytes = Buffer.from(await buildSignedPdf({ srcBytes, doc, signers, fields, completedAt }));
+  let fonts = fontstore.currentFonts();
+  let fontProblem = null;
+  const build = async () => Buffer.from(await buildSignedPdf({ srcBytes, doc, signers, fields, completedAt, fonts }));
+  const finalBytes = await build().catch(e => {
+    // A faulty added font mustn't stop a document from completing.
+    const builtIn = fontstore.currentFonts({ withAdded: false });
+    if (JSON.stringify(builtIn) === JSON.stringify(fonts)) throw e;
+    console.error(`[fonts] ${documentId}: retrying without the added fonts:`, e);
+    fonts = builtIn;
+    fontProblem = 'An added font didn\'t work, so only the built-in fonts were used.';
+    return build();
+  });
   const hash = sha256(finalBytes);
   const typed = fields.filter(f => f.type === 'text' || f.type === 'date').map(f => f.value || '');
-  const fontNote = fontWarning([doc.title, ...signers.map(s => s.name), ...typed]);
+  const fontNote = [fontProblem, fontWarning([doc.title, ...signers.map(s => s.name), ...typed], fonts)].filter(Boolean).join(' ');
 
   const outPath = path.join(FILES_DIR, `completed_${documentId}.pdf`);
   const tmpPath = `${outPath}.tmp`;

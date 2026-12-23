@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="/style.css" />
+<script src="/js/theme.js"></script>
+<title>Fonts — LiteSign</title>
+<script type="module" src="/js/fonts.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Lite<span>Sign</span></a>
+    <button class="btn secondary" id="logoutBtn">Log out</button>
+  </header>
+  <main class="container">
+    <a class="back-link" href="/">← All documents</a>
+    <section class="card">
+      <h2>Your fonts</h2>
+      <p class="hint">Used for typed text, names and dates in signed PDFs. A new font does nothing until you choose how to use it. Changes apply to documents completed from then on.</p>
+      <div id="addedList"><div class="empty">Loading…</div></div>
+      <form id="fontForm">
+        <label class="dropzone" id="dropzone" for="file">
+          <input type="file" id="file" accept=".ttf,.otf" />
+          <span id="dropText"><strong>Add a font</strong> (.ttf or .otf), or drag it here</span>
+        </label>
+        <div class="error-msg" id="fontErr" role="alert"></div>
+      </form>
+      <p class="hint">Only add fonts whose licence lets you put them in PDFs.</p>
+    </section>
+
+    <section class="card">
+      <h2>Built-in fonts</h2>
+      <p class="hint">Switch off any you don't want used. Helvetica is always available, for ordinary Western text.</p>
+      <div id="builtInList"></div>
+    </section>
+  </main>
+</body>
+</html>

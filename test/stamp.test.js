@@ -2,11 +2,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
-const { PDFDocument, degrees } = require('pdf-lib');
+const { PDFDocument, PDFName, degrees } = require('pdf-lib');
 const { cleanPng } = require('../server/png');
 const { buildSignedPdf } = require('../server/stamp');
 const fontkit = require('@pdf-lib/fontkit');
-const { fallbackFiles, DEFAULT_FILES, fontFile } = require('../server/fonts');
+const { BUILT_IN, chooseFonts, fontFile } = require('../server/fonts');
 const { fontGaps } = require('../server/text');
 
 // 1x1 transparent PNG
@@ -108,7 +108,8 @@ test('text in many languages is stamped, with nothing lost', async () => {
 // fontkit loses glyphs from fonts whose glyph data isn't padded to even
 // lengths: the text is in the PDF but nothing shows.
 test('every bundled font can be embedded', () => {
-  for (const file of [...fallbackFiles(false), ...fallbackFiles(true), ...DEFAULT_FILES]) {
+  const { regular, bold, basic } = chooseFonts();
+  for (const file of new Set([...regular, ...bold, ...basic])) {
     const { offsets } = fontkit.create(fontFile(file).bytes).loca;
     assert.ok(offsets.length > 1 && offsets.every(o => o % 2 === 0), file);
   }
@@ -117,6 +118,28 @@ test('every bundled font can be embedded', () => {
 test('text without a proper font is reported', () => {
   assert.deepEqual(fontGaps('Łukasz 王小明 שלום สมชาย 🎉 👨‍👩‍👧'), { basic: [], missing: [] });
   assert.deepEqual(fontGaps('Dan བཀྲ་ཤིས་, ᚠ བཀྲ་ཤིས་ 𒀀𒀁'), { basic: ['བཀྲ་ཤིས་', 'ᚠ'], missing: ['𒀀𒀁'] });
+});
+
+test('fonts are used in the order chosen', async () => {
+  const thai = BUILT_IN.find(f => f.name.includes('Thai'));
+  const [file] = thai.files;
+  const off = new Set([thai.id]);
+  const namesIn = async fonts => {
+    const src = await PDFDocument.create();
+    src.addPage([600, 800]);
+    const bytes = await buildSignedPdf({
+      srcBytes: await src.save(), completedAt: '2026-01-01T00:00:00.000Z', signers: [], doc: { id: 'x', title: 't' }, fonts,
+      fields: [{ type: 'text', page: 0, x: 0.1, y: 0.1, width: 0.8, height: 0.05, value: '12 สมชาย' }]
+    });
+    const names = (await PDFDocument.load(bytes)).context.enumerateIndirectObjects()
+      .map(([, o]) => o.dict || o).filter(o => o.get && String(o.get(PDFName.of('Type'))) === '/Font').map(o => String(o.get(PDFName.of('BaseFont'))));
+    return ['Thai', 'Unifont'].filter(n => names.some(x => x.includes(n)));
+  };
+  assert.deepEqual(await namesIn(chooseFonts()), ['Thai']);
+  assert.deepEqual(await namesIn(chooseFonts({ off })), ['Unifont']);
+  assert.deepEqual(await namesIn(chooseFonts({ off, gaps: [file] })), ['Thai']);
+  assert.deepEqual(await namesIn(chooseFonts({ off, preferred: [file] })), ['Thai']);
+  assert.deepEqual(fontGaps('สม', chooseFonts({ off: new Set([thai.id, 'Unifont']) })), { basic: [], missing: ['สม'] });
 });
 
 test('numbers and word order survive in right-to-left text', async () => {
@@ -154,10 +177,10 @@ test('numbers and word order survive in right-to-left text', async () => {
 });
 
 test('scripts that stack and reorder letters are shaped like a browser does', async () => {
-  const { shapedFont, fallbackFiles } = require('../server/fonts');
+  const { shapedFont } = require('../server/fonts');
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(require('@pdf-lib/fontkit'));
-  const font = name => shapedFont(pdfDoc, fallbackFiles(false).find(f => f.includes(name)));
+  const font = name => shapedFont(pdfDoc, chooseFonts().regular.find(f => f.includes(name)));
   const width = async (name, text) => (await font(name)).width(text);
   // Conjuncts and stacked vowels take less room than their letters side by side.
   for (const [name, joined, apart] of [
